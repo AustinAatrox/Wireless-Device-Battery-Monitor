@@ -288,3 +288,9 @@ Mirror other widgets is off.\n\nEach taskbar's widget is now on its own: right-c
 Not enough room on the taskbar of {monitor} = Không đủ chỗ trên thanh tác vụ của {monitor}
 The widget is hidden on that taskbar until there is room again. You can also move it: right-click it → Widget position. = Widget sẽ ẩn trên thanh đó cho đến khi có chỗ trở lại. Bạn cũng có thể di chuyển nó: bấm chuột phải vào nó → Vị trí widget.
 Speaker = Loa
+DPI = DPI
+DPI of stage {stage} = DPI of stage {stage}
+100-20000, stored on the mouse = 100-20000, stored on the mouse
+Enter a DPI from 100 to 20000 = Enter a DPI from 100 to 20000
+The mouse is busy, try again = The mouse is busy, try again
+Modify DPI = Modify DPI

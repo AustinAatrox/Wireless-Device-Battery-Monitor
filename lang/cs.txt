@@ -288,3 +288,9 @@ Mirror other widgets is off.\n\nEach taskbar's widget is now on its own: right-c
 Not enough room on the taskbar of {monitor} = Na hlavním panelu {monitor} není dost místa
 The widget is hidden on that taskbar until there is room again. You can also move it: right-click it → Widget position. = Widget je na tom panelu skrytý, dokud se neuvolní místo. Můžete ho také přesunout: klikněte na něj pravým tlačítkem → Poloha widgetu.
 Speaker = Reproduktor
+DPI = DPI
+DPI of stage {stage} = DPI of stage {stage}
+100-20000, stored on the mouse = 100-20000, stored on the mouse
+Enter a DPI from 100 to 20000 = Enter a DPI from 100 to 20000
+The mouse is busy, try again = The mouse is busy, try again
+Modify DPI = Modify DPI

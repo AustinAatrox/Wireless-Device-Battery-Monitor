@@ -288,3 +288,9 @@ Mirror other widgets is off.\n\nEach taskbar's widget is now on its own: right-c
 Not enough room on the taskbar of {monitor} = {monitor} 的任务栏空间不足
 The widget is hidden on that taskbar until there is room again. You can also move it: right-click it → Widget position. = 在该任务栏有空间之前，小组件将隐藏。你也可以移动它：右键单击它 → 小组件位置。
 Speaker = 扬声器
+DPI = DPI
+DPI of stage {stage} = 第 {stage} 档 DPI
+100-20000, stored on the mouse = 100-20000，保存在鼠标上
+Enter a DPI from 100 to 20000 = 请输入 100 到 20000 之间的 DPI
+The mouse is busy, try again = 鼠标正忙，请稍后再试
+Modify DPI = 修改 DPI

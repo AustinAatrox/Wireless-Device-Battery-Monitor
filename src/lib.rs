@@ -8,6 +8,8 @@ pub mod cardfx;
 pub mod custom_icon;
 pub mod dashboard;
 pub mod device;
+pub mod dpi_edit;
+pub mod dpi_inline;
 pub mod drivers;
 pub mod gui;
 pub mod hid;

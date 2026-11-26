@@ -288,3 +288,9 @@ Mirror other widgets is off.\n\nEach taskbar's widget is now on its own: right-c
 Not enough room on the taskbar of {monitor} = แถบงานของ {monitor} มีที่ว่างไม่พอ
 The widget is hidden on that taskbar until there is room again. You can also move it: right-click it → Widget position. = วิดเจ็ตจะซ่อนบนแถบงานนั้นจนกว่าจะมีที่ว่างอีกครั้ง คุณยังย้ายได้: คลิกขวาที่วิดเจ็ต → ตำแหน่งวิดเจ็ต
 Speaker = ลำโพง
+DPI = DPI
+DPI of stage {stage} = DPI of stage {stage}
+100-20000, stored on the mouse = 100-20000, stored on the mouse
+Enter a DPI from 100 to 20000 = Enter a DPI from 100 to 20000
+The mouse is busy, try again = The mouse is busy, try again
+Modify DPI = Modify DPI
