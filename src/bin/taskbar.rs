@@ -4013,7 +4013,9 @@ impl App {
             cv.px.truncate((w * h) as usize);
             return (w, h, cv.px);
         }
-        y += px(30.0);
+        // The chip row brings its own trailing gap, so the chart only needs the rest of the
+        // usual distance to sit as close under it as under any other line.
+        y += if self.render_dpi_hits.is_empty() { px(30.0) } else { px(14.0) };
 
         // The last 12 hours, now in the middle, and the next 12 hours as a forecast at the current
         // rate. Earbuds get one chart per bud, the left one over the right one. With the mouse on
