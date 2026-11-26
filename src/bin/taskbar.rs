@@ -3966,22 +3966,27 @@ impl App {
         }
         let via = mask(&line, small_f, light);
         cv.draw(&via, pad, y, dim, 255);
+        // Whatever comes under the connection line starts below the text's real height, not
+        // at a fixed offset: the small font is taller than the old line pitch at some scales.
+        let mut below = y + via.h;
         // The spare battery in the headset's dock, when there is one.
         if let Some(dock) = d.dock_text() {
-            y += px(20.0);
-            cv.draw(&mask(&trf("Dock battery: {dock}", &[("dock", &dock)]), small_f, light), pad, y, dim, 255);
+            let t = mask(&trf("Dock battery: {dock}", &[("dock", &dock)]), small_f, light);
+            y = below + px(2.0);
+            cv.draw(&t, pad, y, dim, 255);
+            below = y + t.h;
         }
         // The DPI stages the mouse keeps on board: one chip per stage, the stage in use
         // highlighted. A left click switches to that stage, a right click changes its DPI.
         if let Some(dpi) = d.dpi.as_ref().filter(|dpi| d.connected && !d.asleep && !dpi.stages.is_empty()) {
-            y += px(10.0);
+            let chip_h = px(26.0);
+            y = below + px(8.0);
             let label = mask(&tr("DPI"), small_f, light);
-            cv.draw(&label, pad, y + px(6.0), dim, 255);
+            cv.draw(&label, pad, y + (chip_h - label.h) / 2, dim, 255);
             let first = pad + label.w + px(10.0);
             let n = dpi.stages.len() as i32;
             let gap = px(4.0);
             let chip_w = ((w - pad - first - gap * (n - 1)) / n).clamp(px(30.0), px(56.0));
-            let chip_h = px(26.0);
             let mut x = first;
             for (i, (_, v)) in dpi.stages.iter().enumerate() {
                 let active = i == dpi.active;
