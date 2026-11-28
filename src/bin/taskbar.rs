@@ -48,7 +48,7 @@ const WM_FOREGROUND: u32 = WM_APP + 20;
 /// A background write of the history finished (wparam: 1 = written).
 const WM_HISTORY_SAVED: u32 = WM_APP + 9;
 /// A background DPI write (switch a stage, or change its value) finished.
-const WM_DPI_DONE: u32 = WM_APP + 10;
+const WM_DPI_DONE: u32 = WM_APP + 11; // 10 is the same-name prompt in 1.9
 // Not exported by the windows crate's WindowsAndMessaging module.
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_POLL: usize = 1;
