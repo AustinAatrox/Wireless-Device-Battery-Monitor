@@ -52,11 +52,18 @@ pre-rebase commit.
   `set_card_dpi_hover`, `card_dpi_slot`, `card_click`, `card_right_click`,
   `on_dpi_done` and `show_dpi_menu()`. If upstream restructures the card, move the
   chip block as a unit and keep the `dpi_hits` / `render_dpi_hits` pairs together.
-* `lang/*.txt` - all 21 files end with the six DPI keys. Upstream appends lines
+* `lang/*.txt` - all of them end with the six DPI keys. Upstream appends lines
   at the end of these files, so nearly every rebase conflicts there. Resolution is
-  mechanical: keep upstream's lines, re-append the six keys. `cargo test` checks
-  that `en.txt` has exactly the keys the code uses and that every other language
-  has the same set, so a mistake fails the build.
+  mechanical: keep upstream's lines, re-append the six keys. Upstream also adds
+  whole new languages (v1.9 brought `ro.txt`), so a rebase must append the keys to
+  those as well. `cargo test` checks that `en.txt` has exactly the keys the code
+  uses and that every other language has the same set, so a mistake fails the
+  build.
+* `src/bin/taskbar.rs` message constants - upstream keeps taking `WM_APP + n`
+  slots. v1.9.2 added `WM_SAME_NAME_PROMPT = WM_APP + 10`, which was the DPI
+  message's slot, so `WM_DPI_DONE` moved to `WM_APP + 11`. A duplicate slot compiles
+  to an `unreachable pattern` warning and the handler silently never runs; check
+  that warning after every rebase.
 * `src/device.rs` - `DeviceStatus::dpi` field plus its `Default`.
 * `src/cardfx.rs` - `DpiHit` and `CardContent::dpi_hits`.
 * `src/lib.rs` - the `pub mod dpi_inline;` / `dpi_edit;` declarations.

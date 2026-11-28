@@ -5,7 +5,8 @@ charge state. This branch adds the same card's view of the mouse's **on-board DP
 stages** for Razer mice: it shows the five (or fewer) stages, highlights the one in
 use, switches stages with a click, and lets a stage's DPI be changed in place.
 
-Written against upstream **v1.8**.
+Written against upstream **v1.9.2**. It was first ported from v1.7.6 to v1.8 and
+then rebased onto v1.9.2; `SYNC.md` lists what each rebase had to resolve.
 
 ## What you see
 
@@ -87,9 +88,9 @@ up in the card without any extra trigger.
 
 * `cargo build --release --bin batteryhub-taskbar` clean (apart from the harmless
   GNU-toolchain manifest warning described in `SYNC.md`).
-* `cargo test --release`: 339 + 3 tests pass, including the DPI parser and the
-  21 language files.
+* `cargo test --release`: 410 + 22 tests pass on v1.9.2 (339 + 3 on v1.8), including
+  the DPI parser and the language files.
 * The switch / edit round trip (read table, write with the same active token,
-  read back) was verified on a Viper Ultimate at the 1.7.6 baseline; the same code
-  was ported to v1.8 and rebuilt here. The v1.8 card layout with the chip row has
-  not yet been checked visually on screen.
+  read back) was verified on a Viper Ultimate at the 1.7.6 baseline. Rebased onto
+  v1.8 the card layout was checked on screen, and the DPI row's spacing was tuned
+  there; the v1.9.2 layout has not been checked visually yet.
