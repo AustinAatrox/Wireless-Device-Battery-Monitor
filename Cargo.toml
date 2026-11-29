@@ -21,6 +21,7 @@ version = "0.3.2"
 [dependencies.windows]
 version = "0.62.2"
 features = [
+  "Data_Json",
   "Win32_Foundation",
   "Win32_Globalization",
   "Win32_Networking_WinHttp",
@@ -67,6 +68,7 @@ features = [
   "Devices_Bluetooth",
   "Devices_Bluetooth_Advertisement",
   "Devices_Bluetooth_GenericAttributeProfile",
+  "Devices_Enumeration",
   "Storage_Streams",
   "Gaming_Input",
   "Devices_Power",

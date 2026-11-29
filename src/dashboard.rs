@@ -155,7 +155,7 @@ pub fn delete_question(name: &str) -> String {
 /// Forgets a device: through the taskbar program (it owns the history and the device list), or in
 /// the history file and the settings when it does not run.
 fn delete_device(from: HWND, key: &str) {
-    if send_to_taskbar(from, COPY_DELETE, key.as_bytes()) {
+    if send_to_taskbar(from, COPY_DELETE, key.as_bytes()) || taskbar_window().is_some() {
         return;
     }
     let path = history::History::path(EDITION);
@@ -199,7 +199,7 @@ fn send_to_taskbar(from: HWND, kind: usize, data: &[u8]) -> bool {
 /// Deletes a device's measurements: through the taskbar program (it owns the history), or in the
 /// file itself when it does not run.
 fn reset_measurements(from: HWND, key: &str) {
-    if send_to_taskbar(from, COPY_RESET, key.as_bytes()) {
+    if send_to_taskbar(from, COPY_RESET, key.as_bytes()) || taskbar_window().is_some() {
         return;
     }
     let path = history::History::path(EDITION);
@@ -530,7 +530,7 @@ impl Dash {
 
     fn render(&mut self) {
         let (w, h) = self.client();
-        if self.base.as_ref().is_none_or(|b| b.w != w || b.h != h) {
+        if self.base.as_ref().is_none_or(|b| b.size() != (w, h)) {
             self.base = Buffer::new(w, h);
             self.overlay = None;
         }
@@ -940,7 +940,7 @@ impl Dash {
             (n_("Device key"), d.key.clone()),
         ];
         if !d.detail.is_empty() {
-            rows.insert(2, (n_("Details"), d.detail.clone()));
+            rows.insert(2, (n_("Details"), shown_detail(&d.detail)));
         }
         if let Some(dock) = d.dock_text() {
             rows.insert(2, (n_("Dock battery"), dock));
@@ -1310,7 +1310,7 @@ impl Dash {
         // The area covers the plot plus room for the label box.
         let area = RECT { left: (plot.left - pad).max(0), top: plot.top - self.px(4.0), right: plot.right + self.px(4.0), bottom: plot.bottom + self.px(4.0) };
         let (aw, ah) = (area.right - area.left, area.bottom - area.top);
-        if self.overlay.as_ref().is_none_or(|o| o.w != aw || o.h != ah) {
+        if self.overlay.as_ref().is_none_or(|o| o.size() != (aw, ah)) {
             self.overlay = Buffer::new(aw, ah);
         }
         let x = m.x.clamp(plot.left, plot.right);
@@ -1729,6 +1729,15 @@ pub fn run_standalone(args: &[String]) {
         }
         let _ = RemovePropW(hwnd, KEY_PROP);
     }
+}
+
+/// Drivers write their detail texts in English; the words are translated where they are shown.
+fn shown_detail(detail: &str) -> String {
+    const WHOLE: [&str; 3] = [n_("fully charged"), n_("charging"), n_("on power")];
+    if WHOLE.contains(&detail) {
+        return tr(detail);
+    }
+    detail.replace("case ", &format!("{} ", tr("case"))).replace(", level ", &format!(", {} ", tr("level")))
 }
 
 #[cfg(test)]

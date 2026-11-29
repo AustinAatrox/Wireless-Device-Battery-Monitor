@@ -24,7 +24,9 @@ use crate::hid::{HidColl, HidDev};
 use crate::util::{Deadline, hex4};
 
 const VID: u16 = 0x1532;
-const DONGLES: [u16; 2] = [0x0550, 0x0552];
+/// 054E (#440, #557): the same collection and protocol as 0550, verified on hardware for the original
+/// C++ BatteryHub (GPL-3.0, src/drivers/razer_headset.cpp).
+const DONGLES: [u16; 3] = [0x054E, 0x0550, 0x0552];
 const LEN: usize = 64;
 const YS_TECH: u8 = 0x02;
 const MACRONIX: u8 = 0x01;

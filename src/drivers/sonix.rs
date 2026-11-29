@@ -24,8 +24,52 @@ use crate::device::{DeviceKind, DeviceStatus, PollContext};
 use crate::hid::{self, HidColl, HidDev};
 use crate::util::{Deadline, hex4};
 
-const DONGLES: [(u16, u16); 3] = [(0x05AC, 0x024F), (0x0C45, 0xFEFE), (0x0C45, 0xFDFD)];
-const IFACE: i32 = 3;
+/// (vid, pid, interface); -1 = the FF60:0061 collection on any interface. The first three are the
+/// documented dongles; the others are the list of the original C++ BatteryHub 1.1.1 (GPL-3.0,
+/// src/drivers/sonix.cpp), most of them marked there as untested on hardware. 342D:E411 is not here:
+/// gsky.rs reads it.
+const DONGLES: [(u16, u16, i32); 40] = [
+    (0x05AC, 0x024F, 3),
+    (0x0C45, 0xFEFE, 3),
+    (0x0C45, 0xFDFD, 3),
+    (0x342D, 0xE479, -1), // EPOMAKER P75
+    (0x342D, 0xE489, 2),  // EPOMAKER Galaxy100
+    (0x342D, 0xE485, -1), // Royal Kludge R75
+    (0x342D, 0xE4BC, -1), // Redragon Arlokks K742B
+    (0x342D, 0xE4C2, -1), // M1 V5 VIA
+    (0x342D, 0xE407, -1), // Lucky65V2
+    (0x388D, 0x0003, -1), // Lofree Flow2
+    (0x0DB0, 0x0CA0, -1), // MSI FORGE TKL W
+    (0x36B0, 0x30BD, -1), // Essential75
+    (0x342D, 0xE51A, -1), // NUT65
+    (0x342D, 0xE487, -1), // RK 2.4G Dongle
+    (0x342D, 0xE537, -1), // WEIKAV MAX102
+    (0x19F5, 0x3245, -1), // NuPhy Air75 V2
+    (0x362D, 0xD028, -1), // SKN Qinglong
+    (0x362D, 0xD030, -1), // Lemokey Link
+    (0x362D, 0xD101, -1), // Wireless Link
+    (0x342D, 0xE49F, -1), // Spade65
+    (0x0DB0, 0x8A8F, -1), // MSI FORGE GK600 TKL
+    (0x373B, 0x111F, -1), // ATK A87 Pro
+    (0x55D4, 0x0664, -1), // W-SOFLE
+    (0xFFFE, 0x003D, -1), // CM81 Zeno
+    (0xFFFE, 0x0047, -1), // Vortex NS75
+    (0x373B, 0x1053, -1), // MAD60
+    (0x6D66, 0x8888, -1), // Zoom75 (#42)
+    (0x373B, 0x1151, -1), // ATK A98 Pro
+    (0x373B, 0x1193, -1), // REKT Hiro 60
+    (0x373B, 0x11FF, -1), // ATK YOGO 75 PRO
+    (0x6D66, 0x8572, -1), // Meletrix Zoom64
+    (0x36B0, 0x3122, -1), // CIDOO QK104 PRO
+    (0x342D, 0xE4C5, -1), // M1 V5 VIA 2.4G
+    (0x342D, 0xE471, -1), // EPOMAKER TIDE 75
+    (0x19F5, 0x32F5, -1), // NuPhy Halo75 V2
+    (0x36B0, 0x3035, -1), // CIDOO QK61
+    (0x36B0, 0x3005, -1), // Linky87, "RS 8" (#135)
+    (0x342D, 0xEA80, -1), // IO Custom 68 (#658)
+    (0x36B0, 0x2003, -1), // wireless 2.4G dongle
+    (0x362D, 0xD107, -1), // JZM5
+];
 const LEN: usize = 32;
 const REPLY_MS: u64 = 800;
 /// Only this receiver also gets the second read below.
@@ -94,12 +138,12 @@ fn name(c: &HidColl) -> String {
 }
 
 pub fn poll(ctx: &mut PollContext) {
-    for (vid, pid) in DONGLES {
+    for (vid, pid, iface) in DONGLES {
         if ctx.is_claimed(vid, pid) {
             continue;
         }
         let colls = ctx.find(vid, pid, |c| {
-            c.iface == IFACE && c.page() == 0xFF60 && c.usage() == 0x0061 && c.out_len() as usize == LEN + 1 && c.in_len() as usize == LEN + 1
+            (iface < 0 || c.iface == iface) && c.page() == 0xFF60 && c.usage() == 0x0061 && c.out_len() as usize == LEN + 1 && c.in_len() as usize == LEN + 1
         });
         let Some((c, (level, charging))) = colls.iter().find_map(|c| read(c).map(|l| (c, l))) else { continue };
         let base = DeviceStatus {

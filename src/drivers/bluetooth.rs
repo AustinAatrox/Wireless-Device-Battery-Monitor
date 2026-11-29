@@ -13,6 +13,8 @@ use crate::device::{DeviceKind, DeviceStatus, PollContext};
 use crate::hid;
 use crate::util::{guess_kind, sleep_ms};
 
+mod phone_link;
+
 /// Bluetooth address from a main device node id ("BTHENUM\DEV_6CFBED129847\...").
 fn bt_address(inst: &str) -> Option<u64> {
     let p = inst.find("\\DEV_")? + 5;
@@ -136,9 +138,9 @@ pub fn poll(ctx: &mut PollContext) {
     let mut container_le: BTreeMap<String, u64> = BTreeMap::new();
     let mut battery: BTreeMap<String, Found> = BTreeMap::new();
     let mut speakers: BTreeSet<String> = BTreeSet::new();
-    // Earbuds already read over their own service (moto_buds.rs, baseus.rs), whatever Windows
-    // calls them.
-    let mut moto: BTreeSet<String> = BTreeSet::new();
+    // Devices already read over their own service (moto_buds.rs, baseus.rs, bt_link.rs), whatever
+    // Windows calls them.
+    let mut own: BTreeSet<String> = BTreeSet::new();
 
     // Only the classic and LE root nodes supply connection state and phone addresses.
     let [classic, le, services] = &sets;
@@ -161,9 +163,9 @@ pub fn poll(ctx: &mut PollContext) {
             }
             container_name.insert(cid.clone(), name.clone());
             if let Some(a) = bt_address(inst) {
-                let keys = [moto_buds::key(a), baseus::key(a)];
+                let keys = [moto_buds::key(a), baseus::key(a), format!("bt:{cid}")];
                 if ctx.out.iter().any(|o| keys.contains(&o.key)) {
-                    moto.insert(cid.clone());
+                    own.insert(cid.clone());
                 }
                 container_addr.insert(cid.clone(), a);
                 if inst.starts_with("BTHLE\\") {
@@ -208,9 +210,9 @@ pub fn poll(ctx: &mut PollContext) {
     }
 
     // Physical devices a driver above already reported over a HID interface on the BT link itself
-    // (or Moto Buds' own service).
-    ctx.bt_containers.extend(moto.iter().cloned()); // the generic fallback leaves them out too
-    let mut reported = moto;
+    // (or their own Bluetooth service).
+    ctx.bt_containers.extend(own.iter().cloned()); // the generic fallback leaves them out too
+    let mut reported = own;
     let mut hid_ids: BTreeMap<String, (u16, u16)> = BTreeMap::new();
     for c in &ctx.colls {
         let Some(cont) = container_of_interface(&c.path) else { continue };
@@ -300,6 +302,13 @@ pub fn poll(ctx: &mut PollContext) {
             if let Some(b) = got {
                 apply_fast_pair(&mut s, &b);
             }
+        }
+        if s.kind == DeviceKind::Phone
+            && let Some(reading) = phone_link::reading(&s.name)
+        {
+            s.percent = reading.percent;
+            s.charging = reading.charging;
+            s.detail = reading.detail;
         }
         ctx.out.push(s);
         ctx.bt_containers.insert(cid.clone());

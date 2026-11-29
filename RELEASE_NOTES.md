@@ -1,4 +1,4 @@
-# BatteryHub v2.0 (Rust)
+# BatteryHub v2.1 (Rust)
 
 An ultra-lightweight Rust implementation of BatteryHub for Windows, a recode of [krisgfx9/Wireless-Device-Battery-Monitor](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor). All credit for the original idea, look and device protocols goes to the original project.
 
@@ -6,10 +6,47 @@ An ultra-lightweight Rust implementation of BatteryHub for Windows, a recode of 
 
 | File | |
 |---|---|
-| `BatteryHub-Taskbar-Setup-v2.0.exe` | Setup: Install / Update / Uninstall |
+| `BatteryHub-Taskbar-Setup-v2.1.exe` | Setup: Install / Update / Uninstall |
 | `SHA256SUMS.txt` | Checksum |
 
 Already installed? Use *Check for updates...* in the right-click menu (v1.1 and later), or run the new setup and click **Update**. Your settings and autostart choice are kept.
+
+## New in v2.1
+
+### Added
+
+- **Many more devices**, most of them not tried on hardware yet; many of these reads come from the original C++ BatteryHub. The full list with ids is in the README.
+  - **Mice:** Pulsar, MCHOSE A5 Pro / Pro Max, Rapoo VT family and VT3 V2, LAMZU, Glorious Model O / D, Ninjutso Ten / Ten Air, VGN, VXE MAD R, ATK, ZOWIE EC-CW, Cooler Master, MSI, Finalmouse, Delux, CHERRY XTRFY, Corsair, MpandaMouse 4K, HyperX Pulsefire and more.
+  - **Keyboards:** Semico tri-mode, many more SONiX receivers, ASUS ROG Azoth, MCHOSE K87 V3 / G87 V3 / G75 PRO V2, Cyberlynx RX75 Pro, VGN, Dark Project, ENDORFY, CHERRY, AJAZZ.
+  - **Headsets:** HyperX (including Cloud Alpha 2 Wireless), Razer (including BlackShark V3 Pro and V2 HyperSpeed), Sony INZONE, ASTRO, Turtle Beach, JBL Quantum, ASUS ROG, Xbox Wireless Headset, Poly, MOONDROP, AULA Kunlun X5 and more.
+  - **Bluetooth:** Sony, Anker Soundcore, Samsung Galaxy Buds, Nothing / CMF, Marshall, JBL Flip 7, GameSir Cyclone Pro, BigBigWon Armor X Pro.
+  - **Controllers and more:** 8BitDo in D-input / Bluetooth mode, Flydigi Apex 5, BEITONG, Switch Pro style pads, MAONO microphone.
+- **Phone battery from Microsoft Phone Link** (Windows in English, Japanese or Simplified Chinese), by [whytomato](https://github.com/whytomato) (#864).
+- **Earbuds battery layout** (device menu): left and right apart, with battery bars, in two lines, or one percentage (#881).
+- **Colour by level** (*Widget* → *Colour by level*): green, yellow or red, by [Galako](https://github.com/Galako) (#867).
+- **Grey hover card** option (#850).
+- Up to **8 slots inside the notification area**, by [whytomato](https://github.com/whytomato) (#862).
+- The **setup** and the remaining menu and update texts are translated into all 22 languages.
+
+### Faster and lighter
+
+- Fixed: with *Show CPU, GPU and RAM* on and little room on the taskbar, the widget could switch between rings and its own style without end and use a whole processor core.
+- The taskbar is checked far less after windows open and close, and animations are much cheaper to draw.
+- Memory is handed back every few seconds: Task Manager usually shows around 1–1.5 MB.
+
+### Fixed
+
+- The widget sits **left of the Windows weather button** and other programs' widgets instead of hiding (#857, #476, [Galako](https://github.com/Galako) #866); *Next to the icons* no longer takes the weather button for the last icon (#889).
+- Notification-area icons replace the widget only after about 15 s without room (#609).
+- The CPU / GPU / RAM widget on the main taskbar is part of the taskbar like the devices' widget, so it hides and returns with it.
+- Connections can be joined again after being separated (#818).
+- Two identical Niceboy / AJAZZ receivers are tracked separately (#871).
+- Battery history after the clock was set back, expiry of old devices, and saves that could overwrite a newer one (#870, #874).
+- Logitech G435 audio checks and quick reads (#870, #875, #876).
+- Safer update downloads and setup start (#872, #877–#880, [denwir](https://github.com/denwir)).
+- ASUS ROG / TUF mice: a bug that rejected every reply is fixed (#370, please confirm).
+- ARDOR GAMING Fury V2 no longer shows 100% as 10%; Sony WH-1000XM5 query (#868); Baseus earbuds are read while another app holds the connection; AirPods are no longer asked like Moto Buds.
+- Corsair and HyperX Cloud III fixes, faster MCHOSE charging detection, and controllers' false 100% readings are ignored (from [artxamer](https://github.com/artxamer)'s #869).
 
 ## New in v2.0
 

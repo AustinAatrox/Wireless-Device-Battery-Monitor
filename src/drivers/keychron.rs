@@ -181,7 +181,9 @@ fn poll_keyboard(ctx: &mut PollContext, rpid: u16) {
 
 /// The Ultra-Link 8K receiver and the cable that speaks the same read.
 fn poll_8k(ctx: &mut PollContext) {
-    for (pid, name, via) in [(0xD048u16, "Keychron M5", "USB cable"), (0xD028, "Keychron Ultra-Link 8K", "2.4 GHz receiver")] {
+    // D029: a mouse on the Link-KM receiver answers the same read (the original C++ BatteryHub, checked
+    // there with an M6); the receiver also serves keyboards, so it is only listed once it answers.
+    for (pid, name, via) in [(0xD048u16, "Keychron M5", "USB cable"), (0xD028, "Keychron Ultra-Link 8K", "2.4 GHz receiver"), (0xD029, "Keychron mouse", "2.4 GHz receiver")] {
         if ctx.is_claimed(VID, pid) {
             continue;
         }
@@ -198,6 +200,7 @@ fn poll_8k(ctx: &mut PollContext) {
         };
         let s = match (0..3).find_map(|_| d.ask(&vgn_kc2::request(), 500, vgn_kc2::status)) {
             Some((percent, charging)) => DeviceStatus { percent, charging, ..base },
+            None if pid == 0xD029 => continue,
             None => DeviceStatus { connected: false, ..base },
         };
         ctx.add(s, VID, pid);

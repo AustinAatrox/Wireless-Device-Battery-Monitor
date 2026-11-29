@@ -16,9 +16,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::core::{BOOL, w};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
-use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, TreeScope_Descendants};
-use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+use windows::Win32::UI::Accessibility::{
+    AutomationElementMode_None, CUIAutomation, IUIAutomation, IUIAutomationElement, TreeScope_Descendants, UIA_AutomationIdPropertyId,
+    UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_IsOffscreenPropertyId, UIA_NamePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId,
+};
+use windows::Win32::UI::WindowsAndMessaging::{EnumChildWindows, FindWindowExW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, PostMessageW};
 
 const REFRESH: Duration = Duration::from_secs(60);
 /// A first answer normally takes well under a second; after this, give up waiting for it.
@@ -137,22 +141,80 @@ pub fn taskbars_changed() {
     }
 }
 
+/// The class of the window holding the XAML content of a Windows 11 taskbar.
+const ISLAND: windows::core::PCWSTR = w!("Windows.UI.Composition.DesktopWindowContentBridge");
+
+/// Every element under the window `from` with `props` fetched in the same call: asking element by
+/// element makes a call into Explorer for each value.
+unsafe fn descendants(uia: &IUIAutomation, from: HWND, props: &[UIA_PROPERTY_ID]) -> windows::core::Result<Vec<IUIAutomationElement>> {
+    unsafe {
+        let cache = uia.CreateCacheRequest()?;
+        for &p in props {
+            cache.AddProperty(p)?;
+        }
+        // Only the fetched values are read, so no live reference per element is needed.
+        cache.SetAutomationElementMode(AutomationElementMode_None)?;
+        let all = uia.ElementFromHandle(from)?.FindAllBuildCache(TreeScope_Descendants, &uia.CreateTrueCondition()?, &cache)?;
+        (0..all.Length()?).map(|i| all.GetElement(i)).collect()
+    }
+}
+
+/// The elements of the taskbar `bar`, and whether they come from its XAML island alone. Windows 11
+/// keeps its buttons there, and searching only the island takes a third of the CPU time of the
+/// whole taskbar window, whose old child windows are the slow part. A taskbar whose island shows
+/// neither buttons nor notification icons (Windows 10, replaced or hidden) is searched whole.
+unsafe fn taskbar_elements(uia: &IUIAutomation, bar: HWND, props: &[UIA_PROPERTY_ID]) -> windows::core::Result<(Vec<IUIAutomationElement>, bool)> {
+    unsafe {
+        if let Ok(island) = FindWindowExW(Some(bar), None, ISLAND, None)
+            && let Ok(found) = descendants(uia, island, props)
+            && found.iter().any(|e| {
+                let id = e.CachedAutomationId().map(|s| s.to_string()).unwrap_or_default();
+                id == "StartButton" || id == TRAY_ID || id.starts_with("SystemTray")
+            })
+        {
+            return Ok((found, true));
+        }
+        Ok((descendants(uia, bar, props)?, false))
+    }
+}
+
+/// Screen rectangles of other programs' windows anywhere inside the taskbar `bar` (meters and other
+/// widgets): the island's elements don't include them.
+fn foreign_windows(bar: HWND) -> Vec<RECT> {
+    unsafe extern "system" fn each(h: HWND, found: LPARAM) -> BOOL {
+        unsafe {
+            let (taskbar_process, out) = &mut *(found.0 as *mut (u32, Vec<RECT>));
+            let mut process = 0;
+            GetWindowThreadProcessId(h, Some(&mut process));
+            let mut r = RECT::default();
+            if process != *taskbar_process && process != std::process::id() && IsWindowVisible(h).as_bool() && GetWindowRect(h, &mut r).is_ok() {
+                out.push(r);
+            }
+            true.into()
+        }
+    }
+    let mut found = (0u32, Vec::new());
+    unsafe {
+        GetWindowThreadProcessId(bar, Some(&mut found.0));
+        let _ = EnumChildWindows(Some(bar), Some(each), LPARAM(&mut found as *mut _ as isize));
+    }
+    found.1
+}
+
 /// Leftmost (topmost when `vertical`) `SystemTrayIcon` element under the taskbar window `bar`.
 fn probe(bar: isize, bar_rect: RECT, vertical: bool) -> Option<i32> {
     unsafe {
         let init = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
         let found = (|| -> windows::core::Result<Option<i32>> {
             let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
-            let root = uia.ElementFromHandle(HWND(bar as *mut _))?;
-            let all = root.FindAll(TreeScope_Descendants, &uia.CreateTrueCondition()?)?;
+            let (all, _) = taskbar_elements(&uia, HWND(bar as *mut _), &[UIA_AutomationIdPropertyId, UIA_IsOffscreenPropertyId, UIA_BoundingRectanglePropertyId])?;
             let mut rects = Vec::new();
-            for i in 0..all.Length()? {
-                let e = all.GetElement(i)?;
-                if e.CurrentAutomationId().map(|s| s.to_string()).unwrap_or_default() != TRAY_ID {
+            for e in all {
+                if e.CachedAutomationId().map(|s| s.to_string()).unwrap_or_default() != TRAY_ID {
                     continue;
                 }
-                let offscreen = e.CurrentIsOffscreen().map(|v| v.as_bool()).unwrap_or(false);
-                rects.push((e.CurrentBoundingRectangle()?, offscreen));
+                let offscreen = e.CachedIsOffscreen().map(|v| v.as_bool()).unwrap_or(false);
+                rects.push((e.CachedBoundingRectangle()?, offscreen));
             }
             Ok(best_tray_edge(&rects, bar_rect, vertical))
         })();
@@ -172,6 +234,9 @@ struct LeftEntry {
     bar: (i32, i32, i32, i32),
     /// The taskbar's items (left, right), screen x.
     items: Vec<(i32, i32)>,
+    /// Those of them that are the Windows Widgets (weather) button, which can sit next to the
+    /// notification area.
+    widgets: Vec<(i32, i32)>,
     at: Instant,
     /// LEFT_GEN when it was checked.
     generation: u32,
@@ -196,11 +261,43 @@ pub fn left_content_end(bar: HWND, bar_rect: RECT, notify: HWND, msg: u32) -> Op
     items(bar, bar_rect, notify, msg, LEFT_REFRESH).map(|v| left_chain_end(&v, bar_rect.left, bar_rect.bottom - bar_rect.top))
 }
 
+/// Screen x right after the task buttons, wherever they are: the run at the taskbar's left end
+/// (Start and the task buttons when the icons are aligned left), or with `centred` icons the run
+/// that starts at the first item after it (see first_item_start). `bar_left` when there are none.
+pub fn task_buttons_end(items: &[(i32, i32)], bar_left: i32, bar_h: i32, centred: bool) -> i32 {
+    let chain = left_chain_end(items, bar_left, bar_h);
+    if !centred {
+        return chain;
+    }
+    let start = first_item_start(items, bar_left, bar_h, i32::MAX, &[]);
+    let after: Vec<(i32, i32)> = items.iter().copied().filter(|&(l, _)| l >= start).collect();
+    left_chain_end(&after, start, bar_h).max(chain)
+}
+
+/// The taskbar's items (left, right), screen x, with where its task buttons end (see
+/// task_buttons_end). None until the first answer (then `notify` gets `msg`). Horizontal
+/// taskbars only.
+pub fn items_and_buttons_end(bar: HWND, bar_rect: RECT, notify: HWND, msg: u32, max_age: Duration, centred: bool) -> Option<(Vec<(i32, i32)>, i32)> {
+    items(bar, bar_rect, notify, msg, max_age).map(|v| {
+        let end = task_buttons_end(&v, bar_rect.left, bar_rect.bottom - bar_rect.top, centred);
+        (v, end)
+    })
+}
+
 /// Screen x right after the last of the taskbar's items before `limit` (the notification area):
-/// the end of the task buttons wherever they are (left or centred). Items overlapping `exclude`
-/// (other programs' widgets, screen x) don't count. None until the first answer.
+/// the end of the task buttons wherever they are (left or centred). The Windows Widgets button
+/// and items overlapping `exclude` (other programs' widgets, screen x) don't count. None until the
+/// first answer.
 pub fn icons_end(bar: HWND, bar_rect: RECT, limit: i32, exclude: &[(i32, i32)], notify: HWND, msg: u32) -> Option<i32> {
-    items(bar, bar_rect, notify, msg, LEFT_REFRESH).map(|v| last_item_end(&v, bar_rect.left, limit, exclude))
+    let v = items(bar, bar_rect, notify, msg, LEFT_REFRESH)?;
+    let mut skip = LEFT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&(bar.0 as isize))).map(|e| e.widgets.clone()).unwrap_or_default();
+    skip.extend_from_slice(exclude);
+    Some(last_item_end(&v, bar_rect.left, limit, &skip))
+}
+
+/// Whether a taskbar element (automation id, class) is the Windows Widgets button.
+fn is_widgets_button(id: &str, class: &str) -> bool {
+    matches!(id, "WidgetsButton" | "AugmentedEntryPointButton") || matches!(class, "AugmentedEntryPointButton" | "Taskbar.AugmentedEntryPointButton")
 }
 
 /// Screen x where the taskbar's icons start: the first item after the items at the taskbar's left
@@ -302,7 +399,7 @@ fn items(bar: HWND, bar_rect: RECT, notify: HWND, msg: u32, max_age: Duration) -
         let mut g = LEFT.lock().unwrap_or_else(|e| e.into_inner());
         let m = g.get_or_insert_with(HashMap::new);
         match m.get(&key) {
-            Some(e) if e.bar == r => (Some(e.items.clone()), e.at.elapsed() >= max_age || e.generation != generation),
+            Some(e) if same_bar(e.bar, r) => (Some(e.items.clone()), e.at.elapsed() >= max_age || e.generation != generation),
             _ => (None, true),
         }
     };
@@ -310,20 +407,25 @@ fn items(bar: HWND, bar_rect: RECT, notify: HWND, msg: u32, max_age: Duration) -
     if start {
         let notify = notify.0 as isize;
         std::thread::spawn(move || {
-            let (mut labelled, mut tray) = probe_items(key).unwrap_or_default();
+            let (mut labelled, mut tray, widgets) = probe_items(key).unwrap_or_default();
             labelled.sort();
             tray.sort();
-            let items: Vec<(i32, i32)> = labelled.iter().map(|&(l, r, _)| (l, r)).collect();
+            let blind = labelled.is_empty() && tray.is_empty();
             let changed = {
                 let mut g = LEFT.lock().unwrap_or_else(|e| e.into_inner());
                 let m = g.get_or_insert_with(HashMap::new);
-                let old = m.insert(key, LeftEntry { bar: r, items: items.clone(), at: Instant::now(), generation });
+                let old = m.get(&key).filter(|o| same_bar(o.bar, r)).map(|o| (o.items.clone(), o.widgets.clone()));
+                let items = settled(old.as_ref().map(|o| o.0.as_slice()), labelled.iter().map(|&(l, r, _)| (l, r)).collect(), &tray);
+                // An answer that saw nothing keeps the Widgets button known before, like the items.
+                let widgets = if blind { old.map(|o| o.1).unwrap_or_default() } else { widgets };
+                let old = m.insert(key, LeftEntry { bar: r, items: items.clone(), widgets, at: Instant::now(), generation });
                 m.retain(|_, e| e.at.elapsed() < Duration::from_secs(600));
-                old.is_none_or(|o| o.items != items || o.bar != r)
+                old.is_none_or(|o| o.items != items || !same_bar(o.bar, r))
             };
             // A microphone / location / camera icon can appear without any task button changing.
-            // Every cached tray edge is then out of date, including the other monitors'.
-            let tray_changed = {
+            // Every cached tray edge is then out of date, including the other monitors'. An answer
+            // that saw nothing (see `settled`) tells nothing about them either.
+            let tray_changed = !blind && {
                 let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
                 let c = g.get_or_insert_with(Cache::default);
                 let old = c.tray.insert(key, tray.clone());
@@ -344,6 +446,22 @@ fn items(bar: HWND, bar_rect: RECT, notify: HWND, msg: u32, max_age: Duration) -
         });
     }
     known
+}
+
+/// The same taskbar (left, top, right, bottom) as far as its items' x go: same width and height,
+/// wherever it is up or down. A taskbar that hides automatically slides out and back in that way.
+fn same_bar(a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)) -> bool {
+    a.0 == b.0 && a.2 == b.2 && a.3 - a.1 == b.3 - b.1
+}
+
+/// The taskbar's items after an answer: a taskbar always has its Start button, so an answer
+/// with no items and no notification-area icons is UI Automation not seeing it (hidden, or
+/// being laid out again), and the items known before (`old`) stay.
+fn settled(old: Option<&[(i32, i32)]>, items: Vec<(i32, i32)>, tray: &[(i32, i32)]) -> Vec<(i32, i32)> {
+    match old {
+        Some(old) if items.is_empty() && tray.is_empty() => old.to_vec(),
+        _ => items,
+    }
 }
 
 /// From the taskbar's items (left, right), sorted or not: the end of the run of items that starts
@@ -367,26 +485,32 @@ pub fn left_chain_end(items: &[(i32, i32)], bar_left: i32, bar_h: i32) -> i32 {
 
 /// The taskbar's own items (buttons), as (left, right) in screen x: not the notification area,
 /// not containers spanning a large part of the taskbar, and not BatteryHub's own windows.
-fn probe_items(bar: isize) -> Option<(Vec<(i32, i32, String)>, Vec<(i32, i32)>)> {
+/// Returns (the items, the notification-area icons, the Windows Widgets button).
+#[allow(clippy::type_complexity)]
+fn probe_items(bar: isize) -> Option<(Vec<(i32, i32, String)>, Vec<(i32, i32)>, Vec<(i32, i32)>)> {
     unsafe {
         let init = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
-        let found = (|| -> windows::core::Result<(Vec<(i32, i32, String)>, Vec<(i32, i32)>)> {
+        let found = (|| -> windows::core::Result<(Vec<(i32, i32, String)>, Vec<(i32, i32)>, Vec<(i32, i32)>)> {
             let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
-            let root = uia.ElementFromHandle(HWND(bar as *mut _))?;
-            let rb = root.CurrentBoundingRectangle()?;
+            let mut rb = RECT::default();
+            GetWindowRect(HWND(bar as *mut _), &mut rb)?;
             let width = rb.right - rb.left;
-            let all = root.FindAll(TreeScope_Descendants, &uia.CreateTrueCondition()?)?;
+            let mut props = vec![UIA_BoundingRectanglePropertyId, UIA_IsOffscreenPropertyId, UIA_AutomationIdPropertyId, UIA_ClassNamePropertyId, UIA_ProcessIdPropertyId];
+            if crate::util::debug_on() {
+                props.push(UIA_NamePropertyId);
+            }
+            let (all, island) = taskbar_elements(&uia, HWND(bar as *mut _), &props)?;
             let mut out = Vec::new();
             let mut tray = Vec::new();
-            for i in 0..all.Length()? {
-                let e = all.GetElement(i)?;
-                let b = e.CurrentBoundingRectangle()?;
+            let mut widgets = Vec::new();
+            for e in all {
+                let b = e.CachedBoundingRectangle()?;
                 if b.right <= b.left || b.bottom <= b.top || (b.right - b.left) * 3 > width {
                     continue;
                 }
                 // A collapsed or clipped item still reports a rectangle. It is not on the
                 // taskbar, so it must not make us think there is no room for the widget.
-                if e.CurrentIsOffscreen().map(|v| v.as_bool()).unwrap_or(false) {
+                if e.CachedIsOffscreen().map(|v| v.as_bool()).unwrap_or(false) {
                     continue;
                 }
                 // UI Automation also exposes XAML elements reaching outside the taskbar window.
@@ -394,11 +518,14 @@ fn probe_items(bar: isize) -> Option<(Vec<(i32, i32, String)>, Vec<(i32, i32)>)>
                 if b.right <= rb.left || b.left >= rb.right || b.bottom <= rb.top || b.top >= rb.bottom {
                     continue;
                 }
-                let id = e.CurrentAutomationId().map(|s| s.to_string()).unwrap_or_default();
-                let class = e.CurrentClassName().map(|s| s.to_string()).unwrap_or_default();
+                let id = e.CachedAutomationId().map(|s| s.to_string()).unwrap_or_default();
+                let class = e.CachedClassName().map(|s| s.to_string()).unwrap_or_default();
                 // Our own widget (whatever its class reads as) never counts as something in its way.
-                if e.CurrentProcessId().is_ok_and(|p| p as u32 == std::process::id()) {
+                if e.CachedProcessId().is_ok_and(|p| p as u32 == std::process::id()) {
                     continue;
+                }
+                if is_widgets_button(&id, &class) {
+                    widgets.push((b.left, b.right));
                 }
                 // A system-tray icon is not a task button. Remember its place as well: privacy
                 // indicators appear and disappear without moving the tray window, and a cached tray
@@ -412,15 +539,22 @@ fn probe_items(bar: isize) -> Option<(Vec<(i32, i32, String)>, Vec<(i32, i32)>)>
                 }
                 // Class / automation id / name: what covered the widget, in the log (BH_DEBUG).
                 let label = if crate::util::debug_on() {
-                    let name = e.CurrentName().map(|s| s.to_string()).unwrap_or_default();
+                    let name = e.CachedName().map(|s| s.to_string()).unwrap_or_default();
                     format!("{class}/{id}/{}", name.chars().take(30).collect::<String>())
                 } else {
                     String::new()
                 };
                 out.push((b.left, b.right, label));
             }
+            if island {
+                for b in foreign_windows(HWND(bar as *mut _)) {
+                    if b.right > b.left && b.bottom > b.top && (b.right - b.left) * 3 <= width && b.right > rb.left && b.left < rb.right && b.bottom > rb.top && b.top < rb.bottom {
+                        out.push((b.left, b.right, if crate::util::debug_on() { "window//".into() } else { String::new() }));
+                    }
+                }
+            }
             drop_inside_tray(&mut out, &tray);
-            Ok((out, tray))
+            Ok((out, tray, widgets))
         })();
         if init {
             CoUninitialize();
@@ -471,6 +605,16 @@ mod tests {
     }
 
     #[test]
+    fn weather_next_to_the_tray_is_not_the_last_icon() {
+        assert!(is_widgets_button("WidgetsButton", ""));
+        assert!(is_widgets_button("", "Taskbar.AugmentedEntryPointButton"));
+        assert!(!is_widgets_button("StartButton", "ToggleButton"));
+        // The button and what it holds sit at 2836..2988; the last task button ends at 939.
+        let items = [(895, 939), (2836, 2988), (2844, 2980), (2847, 2871)];
+        assert_eq!(last_item_end(&items, 0, 3000, &[(2836, 2988)]), 939);
+    }
+
+    #[test]
     fn start_of_the_icons() {
         // Widgets button at the left end, centred icons from 700, the tray from 1700.
         let items = [(0, 160), (700, 744), (744, 788), (1700, 1740)];
@@ -499,5 +643,44 @@ mod tests {
         // A second monitor's taskbar to the left of the main one.
         assert_eq!(left_chain_end(&[(-1920, -1876), (-1876, -1832)], -1920, 48), -1832);
         assert_eq!(left_chain_end(&[], 5, 48), 5);
+    }
+
+    #[test]
+    fn a_taskbar_sliding_in_or_out_is_the_same_taskbar() {
+        let shown = (0, 1032, 1920, 1080);
+        // Hidden automatically: moved down, same width and height. Its items keep their x.
+        assert!(same_bar(shown, (0, 1078, 1920, 1126)));
+        assert!(same_bar(shown, shown));
+        // Taller (other icon size or DPI) or wider: its items moved.
+        assert!(!same_bar(shown, (0, 1020, 1920, 1080)));
+        assert!(!same_bar(shown, (0, 1032, 1910, 1080)));
+    }
+
+    #[test]
+    fn an_empty_answer_keeps_the_items_known_before() {
+        let known = vec![(0, 55), (55, 99), (1434, 1586)];
+        // UI Automation saw nothing (taskbar hidden, or being laid out again): not an answer.
+        assert_eq!(settled(Some(&known), vec![], &[]), known);
+        // A real answer replaces them, also one with only notification-area icons.
+        assert_eq!(settled(Some(&known), vec![(0, 55)], &[]), vec![(0, 55)]);
+        assert_eq!(settled(Some(&known), vec![], &[(1598, 1630)]), Vec::<(i32, i32)>::new());
+        // Nothing known yet: the empty answer is all there is.
+        assert_eq!(settled(None, vec![], &[]), Vec::<(i32, i32)>::new());
+    }
+
+    #[test]
+    fn task_buttons_end_wherever_they_are() {
+        // Aligned left: Start and the task buttons from the left edge; the weather button next to
+        // the notification area is not one of them.
+        let left = [(0, 44), (44, 88), (88, 132), (1434, 1586)];
+        assert_eq!(task_buttons_end(&left, 0, 48, false), 132);
+        // Centred: the weather button at the left end, Start and the task buttons in the middle,
+        // something else apart near the notification area.
+        let centred = [(12, 160), (700, 744), (744, 788), (788, 832), (1500, 1540)];
+        assert_eq!(task_buttons_end(&centred, 0, 48, true), 832);
+        // Centred, without the weather button.
+        assert_eq!(task_buttons_end(&centred[1..], 0, 48, true), 832);
+        // An empty taskbar.
+        assert_eq!(task_buttons_end(&[], 5, 48, true), 5);
     }
 }

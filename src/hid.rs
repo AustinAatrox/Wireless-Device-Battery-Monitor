@@ -13,7 +13,8 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
 };
 use windows::Win32::Devices::HumanInterfaceDevice::{
     HIDD_ATTRIBUTES, HIDP_CAPS, HidD_FlushQueue, HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetFeature, HidD_GetHidGuid, HidD_GetInputReport,
-    HidD_GetPreparsedData, HidD_GetProductString, HidD_SetFeature, HidD_SetOutputReport, HidP_GetCaps, PHIDP_PREPARSED_DATA,
+    HIDP_STATUS_SUCCESS, HidD_GetPreparsedData, HidD_GetProductString, HidD_SetFeature, HidD_SetOutputReport, HidP_GetCaps, HidP_InitializeReportForID,
+    HidP_Input, HidP_Output, PHIDP_PREPARSED_DATA,
 };
 use windows::Win32::Foundation::{CloseHandle, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Storage::FileSystem::{
@@ -24,6 +25,13 @@ use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::core::{HSTRING, PCWSTR};
 
 use crate::device::DeviceKind;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WriteStatus {
+    NotSent,
+    Unconfirmed,
+    Complete,
+}
 
 /// One HID top-level collection.
 #[derive(Clone, Debug, Default)]
@@ -194,6 +202,21 @@ impl HidDev {
     pub fn open(c: &HidColl) -> Option<Self> {
         open_raw(&c.path, GENERIC_READ.0 | GENERIC_WRITE.0, true).map(|h| Self { h, overlapped: true, c: c.clone() })
     }
+
+    /// Checks the collection's descriptor for a report ID in both directions without sending any report.
+    pub fn supports_io_report(&self, id: u8) -> bool {
+        unsafe {
+            let mut data = PHIDP_PREPARSED_DATA::default();
+            if !HidD_GetPreparsedData(self.h, &mut data) {
+                return false;
+            }
+            let supported = [(HidP_Input, self.c.in_len()), (HidP_Output, self.c.out_len())]
+                .into_iter()
+                .all(|(kind, len)| HidP_InitializeReportForID(kind, id, data, &mut vec![0; usize::from(len)]) == HIDP_STATUS_SUCCESS);
+            let _ = HidD_FreePreparsedData(data);
+            supported
+        }
+    }
     /// Read only, overlapped: for push-only collections another app may hold.
     pub fn open_read_only(c: &HidColl) -> Option<Self> {
         open_raw(&c.path, GENERIC_READ.0, true).map(|h| Self { h, overlapped: true, c: c.clone() })
@@ -232,22 +255,27 @@ impl HidDev {
     }
 
     pub fn write_timeout(&self, data: &[u8], timeout_ms: u32) -> bool {
+        self.write_status(data, timeout_ms) == WriteStatus::Complete
+    }
+
+    /// An overlapped write can reach the device even if its completion is lost or cancelled.
+    pub(crate) fn write_status(&self, data: &[u8], timeout_ms: u32) -> WriteStatus {
         let len = self.c.out_len() as usize;
         if !self.overlapped || len == 0 || data.is_empty() {
-            return false;
+            return WriteStatus::NotSent;
         }
         let mut buf = vec![0u8; len];
         let n = data.len().min(len);
         buf[..n].copy_from_slice(&data[..n]);
-        let Some(ev) = Event::new() else { return false };
+        let Some(ev) = Event::new() else { return WriteStatus::NotSent };
         let mut ov = OVERLAPPED { hEvent: ev.0, ..Default::default() };
         unsafe {
             let r = WriteFile(self.h, Some(&buf), None, Some(&mut ov));
             if r.is_err() && GetLastError() != ERROR_IO_PENDING {
-                return false;
+                return WriteStatus::NotSent;
             }
         }
-        self.wait_io(&mut ov, &ev, timeout_ms).is_some()
+        if self.wait_io(&mut ov, &ev, timeout_ms).is_some() { WriteStatus::Complete } else { WriteStatus::Unconfirmed }
     }
 
     fn strip(tmp: &[u8], got: u32) -> Option<Vec<u8>> {

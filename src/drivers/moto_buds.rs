@@ -16,18 +16,15 @@ use std::time::{Duration, Instant};
 use windows::Devices::Bluetooth::BluetoothCacheMode;
 use windows::Devices::Bluetooth::BluetoothLEDevice;
 use windows::Devices::Bluetooth::GenericAttributeProfile::{
-    GattCharacteristic, GattClientCharacteristicConfigurationDescriptorValue, GattCommunicationStatus, GattSession, GattValueChangedEventArgs,
+    GattCharacteristic, GattCharacteristicProperties, GattClientCharacteristicConfigurationDescriptorValue, GattCommunicationStatus, GattSession,
+    GattValueChangedEventArgs, GattWriteOption,
 };
 use windows::Foundation::TypedEventHandler;
 use windows::Storage::Streams::{DataReader, DataWriter, IBuffer};
-use windows::Win32::Devices::Bluetooth::{AF_BTH, BTHPROTO_RFCOMM, SOCKADDR_BTH};
 use windows::Win32::Devices::Properties::DEVPKEY_Device_FriendlyName;
-use windows::Win32::Networking::WinSock::{
-    SEND_RECV_FLAGS, SO_RCVTIMEO, SO_SNDTIMEO, SOCK_STREAM, SOCKET, SOL_SOCKET, WSADATA, WSAStartup, closesocket, connect, recv, send,
-    setsockopt, socket,
-};
 use windows::core::{GUID, Ref};
 
+use super::bt_link::Socket;
 use super::sdi::{DevSet, IS_CONNECTED};
 use crate::ble;
 use crate::device::{Buds, DeviceKind, DeviceStatus, PollContext};
@@ -123,54 +120,15 @@ fn spp_frames(mut stream: &[u8]) -> Vec<Vec<u8>> {
     out
 }
 
-/// A Winsock socket, closed on drop.
-struct Socket(SOCKET);
-
-impl Drop for Socket {
-    fn drop(&mut self) {
-        unsafe { closesocket(self.0) };
-    }
-}
-
-/// An RFCOMM connection to the service `service` of the device at `addr`.
-fn spp_connect(addr: u64, service: u128) -> Option<Socket> {
-    static STARTED: OnceLock<bool> = OnceLock::new();
-    if !*STARTED.get_or_init(|| unsafe { WSAStartup(0x0202, &mut WSADATA::default()) } == 0) {
-        return None;
-    }
-    let s = Socket(unsafe { socket(AF_BTH as i32, SOCK_STREAM, BTHPROTO_RFCOMM as i32) }.ok()?);
-    let timeout = SPP_TIMEOUT_MS.to_le_bytes();
-    unsafe {
-        setsockopt(s.0, SOL_SOCKET, SO_RCVTIMEO, Some(&timeout));
-        setsockopt(s.0, SOL_SOCKET, SO_SNDTIMEO, Some(&timeout));
-    }
-    // Port 0: Windows looks the channel up in the device's service records by this id.
-    let to = SOCKADDR_BTH { addressFamily: AF_BTH, btAddr: addr, serviceClassId: GUID::from_u128(service), port: 0 };
-    let connected = unsafe { connect(s.0, (&raw const to).cast(), size_of::<SOCKADDR_BTH>() as i32) } == 0;
-    connected.then_some(s)
-}
-
 /// The battery over the classic serial service. The buds also send other frames after a
 /// connection, so reading goes on until the battery one or the time is up.
 fn ask_spp(addr: u64) -> Option<Battery> {
-    let s = SERVICES.iter().find_map(|&(service, ..)| spp_connect(addr, service))?;
+    let s = SERVICES.iter().find_map(|&(service, ..)| Socket::connect(addr, service))?;
     let request = spp_wrap(&frame(OP_BATTERY, SEQ.fetch_add(1, Ordering::Relaxed), &[]));
-    if unsafe { send(s.0, &request, SEND_RECV_FLAGS(0)) } != request.len() as i32 {
+    if !s.send(&request) {
         return None;
     }
-    let (mut got, mut chunk) = (Vec::new(), [0u8; 512]);
-    let end = Instant::now() + Duration::from_millis(SPP_TIMEOUT_MS as u64);
-    while Instant::now() < end {
-        let n = unsafe { recv(s.0, &mut chunk, SEND_RECV_FLAGS(0)) };
-        if n <= 0 {
-            break; // closed or timed out
-        }
-        got.extend_from_slice(&chunk[..n as usize]);
-        if let Some(b) = battery_reply(&spp_frames(&got)) {
-            return Some(b);
-        }
-    }
-    None
+    s.read_until(SPP_MS, |got| battery_reply(&spp_frames(got)))
 }
 
 /// The device key of the buds at Bluetooth address `addr`.
@@ -209,7 +167,8 @@ fn is_moto(name: &str) -> bool {
 /// generic audio name, so a name match alone misses them; the service check in `open` decides.
 fn sounds_audio(name: &str) -> bool {
     let n = name.to_lowercase();
-    ["headphone", "headset", "earbud", "buds", "pods", "audio", "motorola"].iter().any(|s| n.contains(s))
+    // AirPods are never Moto's, and probing them took seconds of every read.
+    !n.contains("airpods") && ["headphone", "headset", "earbud", "buds", "pods", "audio", "motorola"].iter().any(|s| n.contains(s))
 }
 
 /// Paired buds that Windows reports as connected. Addresses are stable for a paired classic/LE
@@ -234,7 +193,7 @@ fn paired() -> Vec<Found> {
 }
 
 /// An open vendor GATT service: its write characteristic and the notifications received so far
-/// (also used by baseus.rs).
+/// (also used by baseus.rs, jbl_flip7.rs and gamesir_ble.rs).
 pub(super) struct Link {
     _device: BluetoothLEDevice,
     _session: Option<GattSession>,
@@ -314,15 +273,29 @@ pub(super) fn open(addr: u64, services_wanted: &[(u128, u128, u128)]) -> Option<
     None
 }
 
-/// One write with response; true when the device accepted it.
+/// One write, with response unless the characteristic only takes it without; true when accepted.
 pub(super) fn write(link: &Link, data: &[u8]) -> bool {
     let send = || -> Option<GattCommunicationStatus> {
         let writer = DataWriter::new().ok()?;
         writer.WriteBytes(data).ok()?;
         let buf = writer.DetachBuffer().ok()?;
-        ble::wait(link.write.WriteValueWithResultAsync(&buf).ok()?, 4000)?.Status().ok()
+        let can = link.write.CharacteristicProperties().ok()?;
+        let option = if can.contains(GattCharacteristicProperties::WriteWithoutResponse) && !can.contains(GattCharacteristicProperties::Write) {
+            GattWriteOption::WriteWithoutResponse
+        } else {
+            GattWriteOption::WriteWithResponse
+        };
+        ble::wait(link.write.WriteValueWithResultAndOptionAsync(&buf, option).ok()?, 4000)?.Status().ok()
     };
     send() == Some(GattCommunicationStatus::Success)
+}
+
+/// Switches the notifications off again.
+pub(super) fn unsubscribe(link: &Link) {
+    let off = GattClientCharacteristicConfigurationDescriptorValue::None;
+    if let Ok(op) = link.notify.WriteClientCharacteristicConfigurationDescriptorWithResultAsync(off) {
+        ble::wait(op, 4000);
+    }
 }
 
 fn ask(link: &Link) -> Option<Battery> {
@@ -359,7 +332,7 @@ fn retry_after() -> &'static Mutex<HashMap<u64, Instant>> {
 
 const CACHE_SECS: u64 = 300;
 const RETRY_SECS: u64 = 30;
-const SPP_TIMEOUT_MS: u32 = 4000;
+const SPP_MS: u64 = 4000;
 static SEQ: AtomicU16 = AtomicU16::new(0);
 
 pub fn poll(ctx: &mut PollContext) {
@@ -478,5 +451,6 @@ mod tests {
         assert!(sounds_audio("Motorola Buds LE"));
         assert!(!sounds_audio("JBL Go 3"));
         assert!(!sounds_audio("Mouse"));
+        assert!(!sounds_audio("AirPods Pro"));
     }
 }

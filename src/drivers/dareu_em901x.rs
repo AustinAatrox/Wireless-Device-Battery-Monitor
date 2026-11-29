@@ -20,9 +20,12 @@ use crate::hid::HidDev;
 use crate::util::{Deadline, hex4};
 
 /// (VID, cable PID, receiver PID, name, EM901X reply)
-const MODELS: [(u16, u16, u16, &str, bool); 2] = [
+/// A cable id of 0 = none. Sharkoon Skiller SGM50W: the same pair of collections and request, as
+/// the original C++ BatteryHub reads it.
+const MODELS: [(u16, u16, u16, &str, bool); 3] = [
     (0x260D, 0x1090, 0x1074, "DAREU EM901X", true),
     (0x25A7, 0xFA7B, 0xFA7C, "Fantech Helios Go XD5", false),
+    (0x260D, 0x0000, 0x1125, "Sharkoon Skiller SGM50W", true),
 ];
 const LEN: u16 = 17;
 const REPLY_MS: u64 = 1000;

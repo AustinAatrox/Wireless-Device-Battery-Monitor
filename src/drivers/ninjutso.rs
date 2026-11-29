@@ -70,7 +70,76 @@ fn query(c: &HidColl, cable: bool) -> Option<Reading> {
     None
 }
 
+const TEN_VID: u16 = 0x093A;
+/// Cable first: both connections are one mouse.
+const TEN_PIDS: [u16; 2] = [0xE020, 0xEB01];
+const TEN_LEN: usize = 16;
+
+pub fn ten_request(cmd: u8) -> [u8; TEN_LEN] {
+    let mut r = [0u8; TEN_LEN];
+    r[0] = 0x06;
+    r[1] = cmd;
+    r[4] = 0x01;
+    r
+}
+
+/// The value byte of a reply that echoes our command.
+pub fn ten_parse(r: &[u8], cmd: u8) -> Option<u8> {
+    (r.len() == TEN_LEN && r[0] == 0x06 && r[1] == cmd).then(|| r[8])
+}
+
+fn ten_ask(d: &HidDev, cmd: u8) -> Option<u8> {
+    if !d.set_feature_exact(&ten_request(cmd)) {
+        return None;
+    }
+    (0..3).find_map(|_| {
+        sleep_ms(30);
+        d.get_feature_exact(0x06, TEN_LEN).and_then(|r| ten_parse(&r, cmd))
+    })
+}
+
+/// `(level, charging)` of a Ten / Ten Air that is online.
+fn ten_query(c: &HidColl) -> Option<(i32, bool)> {
+    let d = HidDev::open_feature_only(c)?;
+    if ten_ask(&d, 0x13)? != 1 {
+        return None;
+    }
+    let level = ten_ask(&d, 0x12).filter(|&l| l <= 100)?;
+    Some((i32::from(level), ten_ask(&d, 0x11)? != 0))
+}
+
+/// Ninjutso Ten / Ten Air (#784): NinjaForce's feature report 06 on FF01:0001, commands 13 (online),
+/// 12 (level), 11 (charging), as documented by the original C++ BatteryHub (tested there on a Ten Air)
+/// and ninjutso-battery-tray (github.com/DrStopor).
+fn poll_ten(ctx: &mut PollContext) {
+    for pid in TEN_PIDS {
+        if ctx.is_claimed(TEN_VID, pid) {
+            continue;
+        }
+        let key = "ninjutso:093a:eb01".to_string();
+        if ctx.out.iter().any(|o| o.key == key) {
+            ctx.claim(TEN_VID, pid);
+            continue;
+        }
+        let colls = ctx.find(TEN_VID, pid, |c| c.page() == 0xFF01 && c.usage() == 0x0001 && c.feat_len() as usize == TEN_LEN);
+        let Some((percent, charging)) = colls.iter().find_map(ten_query) else { continue };
+        let s = DeviceStatus {
+            key,
+            name: "Ninjutso Ten / Ten Air".into(),
+            kind: DeviceKind::Mouse,
+            via: if pid == 0xE020 { "USB cable" } else { "2.4 GHz receiver" }.into(),
+            hw: Some((TEN_VID, pid)),
+            grace_sec: 1800,
+            percent,
+            charging,
+            ..Default::default()
+        };
+        ctx.add(s, TEN_VID, pid);
+    }
+}
+
 pub fn poll(ctx: &mut PollContext) {
+    poll_ten(ctx);
     for pid in [CABLE, RECEIVER] {
         if ctx.is_claimed(VID, pid) {
             continue;
@@ -114,6 +183,16 @@ mod tests {
         r[11] = full;
         r[12] = online;
         r
+    }
+
+    #[test]
+    fn ten_reports() {
+        assert_eq!(ten_request(0x12)[..5], [0x06, 0x12, 0x00, 0x00, 0x01]);
+        let mut r = ten_request(0x12);
+        r[8] = 71;
+        assert_eq!(ten_parse(&r, 0x12), Some(71));
+        assert_eq!(ten_parse(&r, 0x13), None);
+        assert_eq!(ten_parse(&r[..15], 0x12), None);
     }
 
     #[test]

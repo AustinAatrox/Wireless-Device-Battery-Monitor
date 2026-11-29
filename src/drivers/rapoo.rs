@@ -47,7 +47,10 @@ const VT3: u16 = 0x1417;
 const VT3SE: u16 = 0x189F;
 /// Receivers that push `BB B0 .. LL` by themselves. The VT9 Air's 1200 sends the same frame
 /// (mouse_tool, github.com/wjyugutou/mouse_tool, native/src/devices/vt9_air.rs, read only).
-const LISTENED: [(u16, &str); 2] = [(VT9, "Rapoo VT9 PRO"), (0x1200, "Rapoo VT9 Air")];
+/// 1215, 1233 and 1244 send it too (VT3 Pro, VT1 Pro Max with captures, VT3 Pro Max), as the
+/// original C++ BatteryHub reads them.
+const LISTENED: [(u16, &str); 5] =
+    [(VT9, "Rapoo VT9 PRO"), (0x1200, "Rapoo VT9 Air"), (0x1215, "Rapoo VT3 Pro"), (0x1233, "Rapoo VT1 Pro Max"), (0x1244, "Rapoo VT3 Pro Max")];
 
 const HEADER: [u8; 2] = [0xBB, 0xB0];
 const REPORT_LEN: usize = 7;
@@ -88,6 +91,32 @@ pub fn decode_status(r: &[u8]) -> Option<(i32, bool)> {
     // The receiver id alone is shared by other Rapoo firmware; the pid in the frame identifies
     // the mouse behind it (the capture has 17 46 = 0x4617).
     (u16::from_le_bytes([r[13], r[14]]) == VT3_MOUSE_PID).then_some((r[8] as i32, r[7] == 2))
+}
+
+/// VT3 and VT7 Max: (receiver, cable, name). Report `07` on the 19-byte FF00:0002 collection as Rapoo
+/// Hub's VT_nrf54L decoder reads it, documented by the original C++ BatteryHub (GPL-3.0,
+/// src/drivers/rapoo_protocol.h; #668, #851): low nibble of byte 1 = link (0..2), byte 7 = 1 on
+/// battery or 2 charging, byte 8 = level. Only listened to.
+const NORDIC: [(u16, u16, &str); 14] = [
+    (0x1412, 0x4612, "Rapoo VT3"),
+    (0x1416, 0x4616, "Rapoo VT7 Max"),
+    (0x1410, 0x4610, "Rapoo VT0"),
+    (0x1420, 0x4620, "Rapoo VT0 Max"),
+    (0x1415, 0x4615, "Rapoo VT1"),
+    (0x1444, 0x4644, "Rapoo VT1 Max"),
+    (0x1422, 0x4622, "Rapoo VT2"),
+    (0x1423, 0x4623, "Rapoo VT2 Max"),
+    (0x1411, 0x4611, "Rapoo VT3S"),
+    (0x1421, 0x4621, "Rapoo VT3S Max"),
+    (0x1414, 0x4614, "Rapoo VT9"),
+    (0x1418, 0x4618, "Rapoo VT9 Max"),
+    (0x1B06, 0x4B06, "Rapoo VT3 Max V2"),
+    (0x1462, 0x4662, "Rapoo VT3 V2"), // #890, the reporter's frames
+];
+
+/// `(percent, charging)` from a VT_nrf54L status report.
+pub fn decode_nordic(r: &[u8]) -> Option<(i32, bool)> {
+    (r.len() >= 9 && r[0] == STATUS_ID && r[1] & 0x0F <= 2 && matches!(r[7], 1 | 2) && (1..=100).contains(&r[8])).then(|| (r[8] as i32, r[7] == 2))
 }
 
 /// `(percent, charging)` from a VT7 Gen-2 status report.
@@ -195,11 +224,11 @@ fn poll_all(ctx: &mut PollContext, quick: bool) {
     );
 }
 
-/// The VT7: cable first, and both connections are one mouse.
-fn poll_vt7(ctx: &mut PollContext, quick: bool) {
+/// A mouse that pushes report 07: cable first, and both connections are one mouse.
+fn poll_pushed(ctx: &mut PollContext, quick: bool, (receiver, cable, name): (u16, u16, &str), decode: fn(&[u8]) -> Option<(i32, bool)>) {
     let window = if quick { STATUS_QUICK_MS } else { STATUS_LISTEN_MS };
-    let key = format!("rapoo:{}", hex4(VT7_RECEIVER).to_lowercase());
-    for (pid, via) in [(VT7_CABLE, "USB cable"), (VT7_RECEIVER, "2.4 GHz receiver")] {
+    let key = format!("rapoo:{}", hex4(receiver).to_lowercase());
+    for (pid, via) in [(cable, "USB cable"), (receiver, "2.4 GHz receiver")] {
         if ctx.is_claimed(VID, pid) {
             continue;
         }
@@ -208,10 +237,10 @@ fn poll_vt7(ctx: &mut PollContext, quick: bool) {
             continue;
         }
         let colls = ctx.find(VID, pid, |c| c.page() == 0xFF00 && c.usage() == 0x0002 && c.in_len() >= 9);
-        let Some((percent, charging)) = colls.iter().find_map(|c| listen(c, window, decode_vt7)) else { continue };
+        let Some((percent, charging)) = colls.iter().find_map(|c| listen(c, window, decode)) else { continue };
         let s = DeviceStatus {
             key: key.clone(),
-            name: "Rapoo VT7".into(),
+            name: name.into(),
             kind: DeviceKind::Mouse,
             via: via.into(),
             hw: Some((VID, pid)),
@@ -221,6 +250,13 @@ fn poll_vt7(ctx: &mut PollContext, quick: bool) {
             ..Default::default()
         };
         ctx.add(s, VID, pid);
+    }
+}
+
+fn poll_all_pushed(ctx: &mut PollContext, quick: bool) {
+    poll_pushed(ctx, quick, (VT7_RECEIVER, VT7_CABLE, "Rapoo VT7"), decode_vt7);
+    for model in NORDIC {
+        poll_pushed(ctx, quick, model, decode_nordic);
     }
 }
 
@@ -255,14 +291,14 @@ fn poll_vt3se(ctx: &mut PollContext, quick: bool) {
 /// Full poll: wait long enough for the VT3's idle heartbeat.
 pub fn poll(ctx: &mut PollContext) {
     poll_all(ctx, false);
-    poll_vt7(ctx, false);
+    poll_all_pushed(ctx, false);
     poll_vt3se(ctx, false);
 }
 
 /// Quick poll (offline / asleep devices): only a short listen, so the 10 s timer is not blocked.
 pub fn poll_quick(ctx: &mut PollContext) {
     poll_all(ctx, true);
-    poll_vt7(ctx, true);
+    poll_all_pushed(ctx, true);
     poll_vt3se(ctx, true);
 }
 
@@ -334,6 +370,19 @@ mod tests {
         assert_eq!(decode_vt7(&[7, 0x20, 0, 0, 0, 0, 0, 0, 1]), None); // placeholder
         assert_eq!(decode_vt7(&[7, 0x30, 0, 0, 0, 0, 0, 1, 64]), None); // unknown link
         assert_eq!(decode_vt7(&frame(50)), None);
+    }
+
+    #[test]
+    fn nordic_reports() {
+        assert_eq!(decode_nordic(&[7, 0x20, 0, 0, 0, 0, 0, 1, 64]), Some((64, false)));
+        assert_eq!(decode_nordic(&[7, 0x02, 0, 0, 0, 0, 0, 2, 100]), Some((100, true)));
+        assert_eq!(decode_nordic(&[7, 0x20, 0, 0, 0, 0, 0, 0, 64]), None); // state not valid
+        assert_eq!(decode_nordic(&[7, 0x23, 0, 0, 0, 0, 0, 1, 64]), None); // unknown link
+        assert_eq!(decode_nordic(&[7, 0x20, 0, 0, 0, 0, 0, 1, 101]), None);
+        assert_eq!(decode_nordic(&frame(50)), None);
+        // #890: a VT3 V2 at 100 % on 24AE:1462.
+        let vt3v2 = [0x07, 0x20, 0x04, 0xF0, 0x0A, 0xF0, 0x0A, 0x01, 0x64, 0x00, 0x03, 0x01, 0x00, 0x62, 0x46, 0x01, 0x02, 0x02, 0xBB];
+        assert_eq!(decode_nordic(&vt3v2), Some((100, false)));
     }
 
     #[test]

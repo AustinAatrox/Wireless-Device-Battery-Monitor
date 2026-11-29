@@ -321,7 +321,8 @@ mod tests {
     fn source_keys() -> BTreeSet<String> {
         let mut out = BTreeSet::new();
         let mut files = vec![PathBuf::from("src/bin/taskbar.rs")];
-        for e in std::fs::read_dir("src").unwrap().flatten() {
+        let dirs = ["src", "installer/src", "installer/src/bin"];
+        for e in dirs.iter().flat_map(|d| std::fs::read_dir(d).unwrap().flatten()) {
             if e.path().extension().is_some_and(|x| x == "rs") && !e.path().ends_with("i18n.rs") {
                 files.push(e.path());
             }
@@ -373,7 +374,7 @@ mod tests {
     /// through `device::CONNECTIONS`.
     fn driver_connection_texts() -> BTreeSet<String> {
         let mut out = BTreeSet::new();
-        for e in std::fs::read_dir("src/drivers").unwrap().flatten() {
+        for e in std::fs::read_dir("src/drivers").unwrap().flatten().filter(|e| e.path().is_file()) {
             let src = std::fs::read_to_string(e.path()).unwrap();
             for pat in ["via:", ".via ="] {
                 for (i, _) in src.match_indices(pat) {

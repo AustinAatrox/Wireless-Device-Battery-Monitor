@@ -60,7 +60,8 @@ const WAIT_MS: u64 = 5500;
 pub fn decode(r: &[u8]) -> Option<(i32, u8)> {
     // ARDOR GAMING Fury V2: `03 00 40 T3 NN`, T = quarter tier 1 / 3 / 7 / F, NN not the level
     // (captures in github.com/fuyue521/Wireless-Device-Battery-Monitor-CN, docs/ardor_fury_v2.md).
-    if let &[0x03, FURY_MODEL, 0x40, tier @ (0x13 | 0x33 | 0x73 | 0xF3), _, ..] = r {
+    // Another unit sends F7 at 100 % (Discord report, 03 00 40 F7 0A), so the low half may be 7.
+    if let &[0x03, FURY_MODEL, 0x40, tier @ (0x13 | 0x33 | 0x73 | 0xF3 | 0x17 | 0x37 | 0x77 | 0xF7), _, ..] = r {
         let percent = match tier >> 4 {
             0x1 => 25,
             0x3 => 50,
@@ -219,6 +220,7 @@ mod tests {
         assert_eq!(decode(&[0x03, 0x00, 0x40, 0x73, 0x08]), Some((75, ON_BATTERY)));
         assert_eq!(decode(&[0x03, 0x00, 0x40, 0x13, 0x01]).map(|f| f.0), Some(25));
         assert_eq!(decode(&[0x03, 0x00, 0x40, 0xF3, 0x0A]).map(|f| f.0), Some(100));
+        assert_eq!(decode(&[0x03, 0x00, 0x40, 0xF7, 0x0A]), Some((100, ON_BATTERY)));
         // Another model, or an ordinary charging frame, is read as before.
         assert_eq!(decode(&[0x03, 0x55, 0x40, 0x33, 0x07]), Some((7, 0x33)));
         assert_eq!(decode(&[0x03, 0x00, 0x40, 0x03, 0x32]), Some((50, CHARGING)));

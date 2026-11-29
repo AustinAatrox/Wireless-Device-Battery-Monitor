@@ -40,14 +40,28 @@ enum Proto {
     Stinger { ps: bool },
     Alpha,
     Cloud2,
+    /// Report 66: 82 = connected, 8A = charging, 89 = voltage and level (the C++ original's Cloud3).
+    Cloud3,
 }
 
-const MODELS: [(u16, u16, &str, Proto); 10] = [
+const MODELS: [(u16, u16, &str, Proto); 17] = [
+    // Cloud II Core Wireless on 069F: the report 66 read (the original C++ BatteryHub, after HyperHeadset).
+    (0x03F0, 0x069F, "HyperX Cloud II Core Wireless", Proto::Cloud3),
+    // From the original C++ BatteryHub 1.1.1 (GPL-3.0, src/drivers/hyperx.cpp); not tried on hardware
+    // here: Cloud Stinger 2 Wireless (#346) and Cloud Flight for PlayStation (#565) on the Cloud II
+    // Wireless read, the Stinger Core DTS receiver, and this Cloud III Wireless dongle (#331).
+    (0x03F0, 0x0D93, "HyperX Cloud Stinger 2 Wireless", Proto::Cloud2),
+    (0x03F0, 0x0C8C, "HyperX Cloud Flight (PlayStation)", Proto::Cloud2),
+    (0x03F0, 0x0A8E, "HyperX Cloud Stinger Core Wireless DTS", Proto::Stinger { ps: true }),
+    (0x03F0, 0x0FCC, "HyperX Cloud III Wireless", Proto::Cloud3),
     (0x03F0, 0x0696, "HyperX Cloud II Wireless", Proto::Cloud2),
     (0x03F0, 0x018B, "HyperX Cloud II Wireless", Proto::Cloud2),
     (0x03F0, 0x098D, "HyperX Cloud Alpha Wireless", Proto::Alpha),
     (0x0951, 0x16C4, "HyperX Cloud Flight", Proto::Flight),
     (0x0951, 0x1723, "HyperX Cloud Flight", Proto::Flight),
+    // Two more Cloud Flight dongles the earlier C++ BatteryHub read; not tried on hardware here.
+    (0x03F0, 0x0E90, "HyperX Cloud Flight", Proto::Flight),
+    (0x0951, 0x1749, "HyperX Cloud Flight", Proto::Flight),
     (0x0951, 0x170B, "HyperX Cloud Stinger Core Wireless", Proto::Stinger { ps: false }),
     (0x0951, 0x1713, "HyperX Cloud Stinger Core Wireless", Proto::Stinger { ps: true }),
     // Cloud Core Wireless DTS: the Stinger Core exchange, hardware-verified by TaskbarVitals (GPL-3.0,
@@ -259,6 +273,27 @@ fn cloud2(c: &HidColl) -> Option<Reading> {
     Some(Reading { on: true, percent, mv, charging, full: false })
 }
 
+// ---- Cloud III (report 66) ---------------------------------------------------------------------
+
+/// The reply to command `cmd` (report id included).
+pub fn cloud3_reply(r: &[u8], cmd: u8) -> bool {
+    r.len() >= 5 && r[0] == 0x66 && r[1] == cmd
+}
+
+fn cloud3(c: &HidColl) -> Option<Reading> {
+    let d = HidDev::open(c)?;
+    let ask = |cmd: u8| d.ask(&[0x66, cmd], 800, |r| cloud3_reply(r, cmd).then(|| r.to_vec()));
+    let Some(link) = ask(0x82) else { return Some(Reading::default()) };
+    if link[2] == 0 {
+        return Some(Reading::default());
+    }
+    let charging = ask(0x8A).is_some_and(|r| r[2] == 1);
+    let level = ask(0x89).filter(|r| r[4] <= 100);
+    let percent = level.as_ref().map(|r| r[4] as i32);
+    let mv = level.map_or(0, |r| ((r[2] as i32) << 8) | r[3] as i32);
+    Some(Reading { on: true, percent, mv, charging, full: false })
+}
+
 // ---- Polling -----------------------------------------------------------------------------------
 
 fn collections(ctx: &PollContext, vid: u16, pid: u16, proto: Proto) -> Vec<HidColl> {
@@ -267,6 +302,7 @@ fn collections(ctx: &PollContext, vid: u16, pid: u16, proto: Proto) -> Vec<HidCo
         Proto::Flight => ctx.find(vid, pid, |c| c.page() == 0xFF90 && c.usage() == 0x0303 && c.out_len() == 20 && c.in_len() >= 5),
         Proto::Cloud2 => ctx.find(vid, pid, |c| c.page() == 0xFF90 && c.usage() == 0x0303 && c.out_len() >= 8 && c.in_len() >= 8),
         Proto::Stinger { .. } => ctx.find(vid, pid, |c| c.page() == 0xFF00 && c.usage() == 0x0001 && c.feat_len() >= 32),
+        Proto::Cloud3 => ctx.find(vid, pid, |c| (c.out_len() == 62 && c.in_len() == 62) || (pid == 0x069F && c.page() >= 0xFF00 && c.out_len() >= 62 && c.in_len() >= 62)),
     }
 }
 
@@ -281,6 +317,7 @@ pub fn poll(ctx: &mut PollContext) {
             Proto::Stinger { ps } => stinger(c, ps),
             Proto::Alpha => alpha(c),
             Proto::Cloud2 => cloud2(c),
+            Proto::Cloud3 => cloud3(c),
         });
         let Some(r) = found else { continue };
         let base = DeviceStatus {
@@ -309,6 +346,13 @@ mod tests {
         let mut r = vec![0u8; len];
         r[..head.len()].copy_from_slice(head);
         r
+    }
+
+    #[test]
+    fn cloud3_replies() {
+        assert!(cloud3_reply(&[0x66, 0x89, 0x0F, 0xA0, 80], 0x89));
+        assert!(!cloud3_reply(&[0x66, 0x82, 1, 0, 0], 0x89));
+        assert!(!cloud3_reply(&[0x66, 0x89], 0x89));
     }
 
     #[test]

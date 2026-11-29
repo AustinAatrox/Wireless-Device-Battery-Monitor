@@ -47,7 +47,7 @@ const fn p(vid: u16, pid: u16, name: &'static str, group: &'static str, cable: b
     Product { vid, pid, name, group, cable }
 }
 
-const PRODUCTS: [Product; 46] = [
+const PRODUCTS: [Product; 81] = [
     p(0x3554, 0xF5BC, "Dark Project ME5 Pro", "darkproject-me5", false),
     // Redragon M916 family (K1NG), also Machenike's L7 Air 4K: receiver and cable, the same 08 04
     // read tested on an M916-ULT by MouseBatteryIndicator
@@ -108,6 +108,13 @@ const PRODUCTS: [Product; 46] = [
     p(0x3554, 0xF54B, "GravaStar Mercury X", "mercuryx-f54b", false),
     // ATK X1 Ultimate 2.0+ (#752): ATK HUB's device table, as extracted in OpenMouse mouse-protocol.
     p(0x373B, 0x1286, "ATK X1 Ultimate", "atk1286", false),
+    // VXE MAD R: "MAD 1K Dongle" 104D, "MAD 8K DONGLE" 1040 (#544) and the USB cable 103F ("MAD R")
+    // are one mouse, so they share a group. Cable and 1K dongle checked on hardware by the author of
+    // PR #865; the 8K dongle exposes the same FF02:0002 17/17 collection (#544) and is listed with
+    // the cable by github.com/dkbednarczyk/madr (Apache-2.0).
+    p(0x373B, 0x104D, "VXE MAD R", "madr", false),
+    p(0x373B, 0x1040, "VXE MAD R", "madr", false),
+    p(0x373B, 0x103F, "VXE MAD R", "madr", true),
     // Not confirmed per id: receivers reported with the same collections (FF02:0002 17/17 plus
     // FF03..FF05). Only the read-only commands 03 and 04 are sent and only a checksummed reply
     // counts; a receiver that does not answer is left out.
@@ -124,6 +131,48 @@ const PRODUCTS: [Product; 46] = [
     p(0x379A, 0x0CEC, "HATOR Quasar 3 Ultra", "quasar3ultra", false),
     p(0x379A, 0x3319, "HATOR Quasar 3 Ultima", "quasar3ultima", false), // #831
     p(0x373B, 0x11F4, "ATK Dragonfly A9 NB Ultra", "atk11f4", false),
+    // ATK X1 Pro / Pro Max dongle: read on hardware by HaloBattery (its #230), also listed by BrimDeck.
+    p(0x373B, 0x101A, "ATK mouse", "atk101a", false),
+    // DELUX receiver: in BrimDeck's list of the receivers its driver reads with this frame.
+    p(0x3554, 0xFB23, "DELUX mouse", "fb23", false),
+    // Not confirmed on this id: reported with the same collections as the other HATOR receivers.
+    p(0x379A, 0x3901, "HATOR Pulsar 3 Ultra", "pulsar3ultra", false),
+    // MpandaMouse 4K (#856): read by the original C++ BatteryHub, as its reporter confirms there.
+    p(0x3554, 0xF5AC, "MpandaMouse 4K", "f5ac", false),
+    // Read by the original C++ BatteryHub 1.1.1 on these same frames: Lunacy One and the AJ179 V2
+    // receiver (its CompX driver asks every 3554 receiver), Zenith Pro on its receiver and cable (src/drivers/zenith.cpp,
+    // observed on hardware there) and ENDORFY LIV Plus (src/drivers/endorfy.cpp).
+    p(0x3554, 0xF53C, "Lunacy One", "f53c", false),
+    p(0x3554, 0xF514, "AJAZZ AJ179 V2", "f514", false),
+    p(0x260D, 0x1114, "Zenith Pro", "zenith", false),
+    p(0x260D, 0x1143, "Zenith Pro", "zenith", true),
+    p(0x3299, 0x00A7, "ENDORFY LIV Plus Wireless", "liv-plus", false),
+    // From the original C++ BatteryHub 1.1.1 (src/drivers/corsair.cpp, kysona.cpp, dareu.cpp).
+    p(0x1B1C, 0x2B2A, "Corsair Sabre V2 Pro", "corsair-sabre-v2pro", false),
+    p(0x1B1C, 0x2B34, "Corsair Sabre V2 Pro MG", "corsair-sabre-v2pro-mg", false),
+    p(0x373B, 0x1272, "ATK mouse", "atk1272", false),
+    p(0x260D, 0x1196, "DAREU A950 Wing", "a950wing", true),
+    p(0x260D, 0x1154, "DAREU A950 Wing", "a950wing", false),
+    // The CHERRY XTRFY 1K receiver, captured on these frames for the original (src/drivers/cherry.cpp).
+    p(0x046A, 0x0330, "CHERRY XTRFY mouse", "cherry-xtrfy", false),
+    // VGN HUB's "da" family receivers, from the original's vgn_table.inc: the same report 8 power read.
+    p(0x3554, 0xF50B, "VGN mouse", "vgn-f50b", false),
+    p(0x3554, 0xFB3E, "VGN Y2 Ultra", "vgn-fb3e", false),
+    p(0x3554, 0xFB49, "VGN mouse", "vgn-fb49", false),
+    p(0x3554, 0xFB4A, "VGN UFO Pro", "vgn-fb4a", false),
+    p(0x3554, 0xFB4B, "VGN UFO Ultra", "vgn-fb4b", false),
+    p(0x3554, 0xFB52, "VGN Y2 Master", "vgn-fb52", false),
+    p(0x3554, 0xFB54, "VGN Y2 Pro Max", "vgn-fb54", false),
+    p(0x3554, 0xFB56, "VGN F2 Master", "vgn-fb56", false),
+    p(0x3554, 0xFB58, "VGN mouse", "vgn-fb58", false),
+    p(0x391D, 0x102D, "VGN Dragonfly F2 MasterGT", "vgn-102d", false),
+    p(0x391D, 0x1039, "VGN Dragonfly 3 MINI SE+", "vgn-1039", false),
+    p(0x391D, 0x1A05, "VGN mouse", "vgn-1a05", false),
+    p(0x391D, 0x1A1A, "VGN Dragonfly 3 MasterGT", "vgn-1a1a", false),
+    p(0x391D, 0x1A2F, "VGN Dragonfly Y2 V2 MasterGT", "vgn-1a2f", false),
+    p(0x391D, 0x1A30, "VGN Dragonfly F2 Turbo", "vgn-1a30", false),
+    p(0x391D, 0x1A31, "VGN Dragonfly F2 Turbo+", "vgn-1a31", false),
+    p(0x391D, 0x1A32, "VGN Dragonfly F1 V2 SE+", "vgn-1a32", false),
 ];
 
 pub fn checksum(b: &[u8]) -> u8 {
@@ -432,5 +481,42 @@ mod tests {
         assert!(ctx.out[0].charging);
         assert_eq!(ctx.out[0].hw, Some((receiver.vid, receiver.pid)));
         assert!(ctx.is_claimed(cable.vid, cable.pid));
+    }
+
+    #[test]
+    fn madr_cable_and_dongles_are_one_mouse() {
+        let find = |pid| PRODUCTS.iter().find(|p| p.vid == 0x373B && p.pid == pid).unwrap();
+        let (dongle_1k, dongle_8k, cable) = (find(0x104D), find(0x1040), find(0x103F));
+        assert!(!dongle_1k.cable && !dongle_8k.cable && cable.cable);
+        assert_eq!(key(dongle_1k), "compx:madr");
+        assert_eq!(key(dongle_8k), key(dongle_1k));
+        assert_eq!(key(cable), key(dongle_1k));
+        assert!([dongle_1k, dongle_8k, cable].iter().all(|p| p.name == "VXE MAD R"));
+
+        // Charging on the cable with the 1K dongle also plugged in: one entry, charging.
+        let mut ctx = PollContext::default();
+        let dongle = DeviceStatus { key: key(dongle_1k), name: dongle_1k.name.into(), percent: 80, via: "2.4 GHz receiver".into(), ..Default::default() };
+        add_or_merge(&mut ctx, dongle, dongle_1k, dongle_1k.vid, dongle_1k.pid);
+        let wired = DeviceStatus { key: key(cable), name: cable.name.into(), percent: 80, charging: true, via: "USB cable".into(), ..Default::default() };
+        add_or_merge(&mut ctx, wired, cable, cable.vid, cable.pid);
+        assert_eq!(ctx.out.len(), 1);
+        assert!(ctx.out[0].charging);
+        assert!(ctx.is_claimed(0x373B, 0x104D) && ctx.is_claimed(0x373B, 0x103F));
+    }
+
+    #[test]
+    fn madr_captured_replies() {
+        // Recorded on a VXE MAD R, interface 1, FF02:0002, over the USB cable 373B:103F and the
+        // 1K dongle 373B:104D. Both answer cmd 03 with the same frame while the mouse is linked.
+        let linked = [0x08, 0x03, 0, 0, 0, 0x01, 0x01, 0xA5, 0x7C, 0x2D, 0, 0, 0, 0, 0, 0, 0xFA];
+        let cable = [0x08, 0x04, 0, 0, 0, 0x02, 0x5F, 0x01, 0x10, 0x7A, 0, 0, 0, 0, 0, 0, 0x5D];
+        let dongle = [0x08, 0x04, 0, 0, 0, 0x02, 0x64, 0x00, 0x10, 0x5D, 0, 0, 0, 0, 0, 0, 0x76];
+        assert_eq!(parse_status(&linked), Some(true));
+        assert_eq!(parse_power(&cable), Some((95, true, 4218)));
+        assert_eq!(parse_power(&dongle), Some((100, false, 4189)));
+        // The dongle with the mouse switched off, or with the mouse moved to the cable: not linked,
+        // and cmd 04 gets no reply.
+        let unlinked = [0x08, 0x03, 0, 0, 0, 0x01, 0x00, 0xA5, 0x7C, 0x2D, 0, 0, 0, 0, 0, 0, 0xFB];
+        assert_eq!(parse_status(&unlinked), Some(false));
     }
 }

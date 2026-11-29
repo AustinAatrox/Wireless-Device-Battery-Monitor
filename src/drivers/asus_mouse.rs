@@ -8,8 +8,8 @@
 //! collection on interface 0, 65-byte output / input report 00:
 //!
 //!   request  00 12 07 00 ...       battery
-//!   reply    00 12 07 .. .. [5] .. .. .. .. [10]
-//!            [5] = level: percent, or steps 0..4 (x 25 %) on older models; [10] != 0 = charging
+//!   reply    12 07 .. .. [4] .. .. .. .. [9]     (the reader strips the report id 00, #370)
+//!            [4] = level: percent, or steps 0..4 (x 25 %) on older models; [9] != 0 = charging
 //!
 //! A level of 0 without charging means the mouse is off or asleep (the receiver answers for it).
 //! Only this read is sent.
@@ -67,15 +67,15 @@ pub fn request() -> [u8; 3] {
     [0x00, 0x12, 0x07]
 }
 
-/// Some((level, charging)) from a reply (report id included); Some(None) for "asleep".
+/// Some((level, charging)) from a reply as read (report id 00 stripped); Some(None) for "asleep".
 pub fn decode(r: &[u8], scale: Scale) -> Option<Option<(i32, bool)>> {
     let max = if scale == Scale::Steps { 4 } else { 100 };
-    if r.len() < 11 || r[..3] != request() || r[5] > max {
+    if r.len() < 10 || r[..2] != request()[1..] || r[4] > max {
         return None;
     }
-    let charging = r[10] != 0;
-    let level = if scale == Scale::Steps { r[5] as i32 * 25 } else { r[5] as i32 };
-    Some((r[5] > 0 || charging).then_some((level, charging)))
+    let charging = r[9] != 0;
+    let level = if scale == Scale::Steps { r[4] as i32 * 25 } else { r[4] as i32 };
+    Some((r[4] > 0 || charging).then_some((level, charging)))
 }
 
 fn read(c: &HidColl, scale: Scale) -> Option<Option<(i32, bool)>> {
@@ -130,10 +130,11 @@ mod tests {
     use super::*;
 
     fn reply(level: u8, charging: u8) -> Vec<u8> {
-        let mut r = vec![0u8; 65];
-        r[..3].copy_from_slice(&[0x00, 0x12, 0x07]);
-        r[5] = level;
-        r[10] = charging;
+        // As HidDev::read returns it: 64 bytes, without the report id.
+        let mut r = vec![0u8; 64];
+        r[..2].copy_from_slice(&[0x12, 0x07]);
+        r[4] = level;
+        r[9] = charging;
         r
     }
 
@@ -146,7 +147,7 @@ mod tests {
         assert_eq!(decode(&reply(87, 0), Scale::Percent), Some(Some((87, false))));
         assert_eq!(decode(&reply(101, 0), Scale::Percent), None);
         let mut e = reply(3, 0);
-        e[1] = 0xFF; // error reply
+        e[0] = 0xFF; // error reply
         assert_eq!(decode(&e, Scale::Steps), None);
         // Every wired id has its receiver's id two above it (one for the TUF Mini Miku).
         for (pid, name, _, cable) in KNOWN {

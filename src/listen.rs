@@ -11,6 +11,7 @@ use windows::Win32::UI::WindowsAndMessaging::{IDOK, MB_ICONINFORMATION, MB_OK, M
 use windows::core::HSTRING;
 
 use crate::hid::{self, HidColl, HidDev};
+use crate::i18n::{tr, trf};
 use crate::util::hex4;
 
 const LISTEN_MS: u64 = 15_000;
@@ -129,14 +130,12 @@ pub fn parse_vid_pid(s: &str) -> Option<(u16, u16)> {
 /// The `--listen` entry point with its two message boxes.
 pub fn run(arg: Option<&str>) {
     let Some((vid, pid)) = arg.and_then(parse_vid_pid) else {
-        message("Usage: batteryhub-taskbar.exe --listen VID:PID   (e.g. --listen 1D57:FA60)", MB_OK | MB_ICONINFORMATION);
+        message(&tr("Usage: batteryhub-taskbar.exe --listen VID:PID   (e.g. --listen 1D57:FA60)"), MB_OK | MB_ICONINFORMATION);
         return;
     };
-    let text = format!(
-        "BatteryHub will now listen to {}:{} for {} seconds.\n\nClick OK, then move the mouse / use the device the whole time. With a mouse, also try plugging and unplugging its charging cable.",
-        hex4(vid),
-        hex4(pid),
-        LISTEN_MS / 1000
+    let text = trf(
+        "BatteryHub will now listen to {device} for {seconds} seconds.\n\nClick OK, then move the mouse / use the device the whole time. With a mouse, also try plugging and unplugging its charging cable.",
+        &[("device", &format!("{}:{}", hex4(vid), hex4(pid))), ("seconds", &(LISTEN_MS / 1000).to_string())],
     );
     if !message(&text, MB_OKCANCEL | MB_ICONINFORMATION) {
         return;
@@ -147,7 +146,7 @@ pub fn run(arg: Option<&str>) {
     if std::fs::write(&path, report).is_ok() {
         let _ = std::process::Command::new("notepad.exe").arg(&path).spawn();
     } else {
-        message("Could not write the result file.", MB_OK | MB_ICONINFORMATION);
+        message(&tr("Could not write the result file."), MB_OK | MB_ICONINFORMATION);
     }
 }
 
