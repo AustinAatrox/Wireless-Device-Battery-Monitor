@@ -20,6 +20,14 @@
 //!
 //!   request  AA 10 18 00 ...
 //!   reply    55 10 18 00 00 ... [25] = level %, [26] = 1 full on the cable, 2 charging
+//!
+//! That is the first third of the vendors' 56-byte transfer. All of it is sent, as BatteryMonitor
+//! does (github.com/JKWTCN/BatteryMonitor, MIT, AulaHidProvider.cpp, tested there on an F87 Pro V2):
+//! `AA 10 18 18`, then `AA 10 08 30 00 00 01` (the last one flagged). It is also asked when 20 01
+//! says 0, and once it has answered it is asked first. Both are for an F87 Pro V2 that BatteryHub
+//! saw only now and then (Discord, 2026-11-29); not yet confirmed on that keyboard.
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use crate::device::{DeviceKind, DeviceStatus, PollContext};
 use crate::hid::{self, HidColl, HidDev};
 use crate::util::{Deadline, hex4};
@@ -74,6 +82,8 @@ const LEN: usize = 32;
 const REPLY_MS: u64 = 800;
 /// Only this receiver also gets the second read below.
 const INFO_DONGLE: (u16, u16) = (0x0C45, 0xFEFE);
+/// The second read has answered since the start.
+static INFO_ANSWERS: AtomicBool = AtomicBool::new(false);
 
 /// The output report, report id 0 first.
 pub fn request() -> [u8; LEN + 1] {
@@ -91,10 +101,14 @@ pub fn parse(r: &[u8]) -> Option<u8> {
 
 /// The second read on 0C45:FEFE, for keyboards that do not answer 20 01 (AULA F87 Pro V2, IO
 /// Type 84 Pro): the vendors' web drivers' device info, first packet only.
-pub fn info_request() -> [u8; LEN + 1] {
-    let mut r = [0u8; LEN + 1];
-    r[1..4].copy_from_slice(&[0xAA, 0x10, 0x18]);
-    r
+pub fn info_requests() -> [[u8; LEN + 1]; 3] {
+    // (length, offset, last one)
+    [(24, 0, 0), (24, 24, 0), (8, 48, 1)].map(|(len, at, last)| {
+        let mut r = [0u8; LEN + 1];
+        r[1..5].copy_from_slice(&[0xAA, 0x10, len, at]);
+        r[7] = last;
+        r
+    })
 }
 
 /// `(level, on external power)` from `55 10 18 00 00 ..`: byte 25 level, byte 26 1 / 2 on power.
@@ -117,18 +131,34 @@ fn query(d: &HidDev) -> Option<u8> {
     None
 }
 
+/// The second read: the level is in the first reply, the other two requests end the transfer.
+fn read_info(d: &HidDev) -> Option<(u8, bool)> {
+    let [first, rest @ ..] = info_requests();
+    let reply = |r: &[u8]| r.starts_with(&[0x55, 0x10]).then(|| r.to_vec());
+    let head = d.ask(&first, REPLY_MS, reply).or_else(|| d.ask(&first, REPLY_MS, reply))?;
+    for r in rest {
+        d.ask(&r, REPLY_MS, reply);
+    }
+    parse_info(&head).map(|(level, power)| (level as u8, power))
+}
+
 /// `(level, charging)`; level 0 = keyboard off, out of range or not in 2.4G mode.
 fn read(c: &HidColl) -> Option<(u8, bool)> {
     let d = HidDev::open(c)?;
+    let info = (c.vid, c.pid) == INFO_DONGLE;
+    if info && INFO_ANSWERS.load(Ordering::Relaxed) {
+        return read_info(&d);
+    }
     // The first request can go unanswered while the 2.4 GHz link wakes up.
-    if let Some(level) = query(&d).or_else(|| query(&d)) {
-        return Some((level, false));
+    let basic = query(&d).or_else(|| query(&d)).map(|level| (level, false));
+    if !info || basic.is_some_and(|b| b.0 > 0) {
+        return basic;
     }
-    if (c.vid, c.pid) != INFO_DONGLE {
-        return None;
+    let second = read_info(&d);
+    if second.is_some() {
+        INFO_ANSWERS.store(true, Ordering::Relaxed);
     }
-    let ask = || d.ask(&info_request(), REPLY_MS, parse_info);
-    ask().or_else(ask).map(|(level, power)| (level as u8, power))
+    second.or(basic)
 }
 
 fn name(c: &HidColl) -> String {
@@ -175,7 +205,10 @@ mod tests {
 
     #[test]
     fn device_info() {
-        assert_eq!(info_request()[..5], [0x00, 0xAA, 0x10, 0x18, 0x00]);
+        let [first, second, last] = info_requests();
+        assert_eq!(first[..8], [0x00, 0xAA, 0x10, 24, 0, 0, 0, 0]);
+        assert_eq!(second[..8], [0x00, 0xAA, 0x10, 24, 24, 0, 0, 0]);
+        assert_eq!(last[..8], [0x00, 0xAA, 0x10, 8, 48, 0, 0, 1]);
         let mut r = [0u8; 32];
         r[..3].copy_from_slice(&[0x55, 0x10, 0x18]);
         r[25] = 0x27; // the IO Type 84 Pro owner's 39 %
@@ -188,7 +221,7 @@ mod tests {
         r[1] = 0x01; // the echo of 20 01 on this report
         assert_eq!(parse_info(&r), None);
         assert_eq!(parse_info(&r[..20]), None);
-        assert_eq!(parse_info(&info_request()[1..]), None);
+        assert_eq!(parse_info(&first[1..]), None);
     }
 
     #[test]

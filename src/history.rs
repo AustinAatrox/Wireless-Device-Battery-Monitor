@@ -208,6 +208,34 @@ impl History {
         moved
     }
 
+    /// Puts a copy of the readings of `key` (and its earbuds) by, before a join mixes them (#818).
+    /// The copies are named under the device, so they age out and are deleted with it.
+    pub fn keep_before_join(&mut self, key: &str) {
+        self.flush();
+        for suffix in ["", "#L", "#R"] {
+            if let Some(s) = self.devices.get(&format!("{key}{suffix}")).cloned() {
+                self.devices.insert(format!("{key}{suffix}#before"), s);
+                self.mark_dirty();
+            }
+        }
+    }
+
+    /// Separating: what was read since the join goes, what keep_before_join put by comes back.
+    pub fn back_to_before_join(&mut self, key: &str) {
+        self.flush();
+        for suffix in ["", "#L", "#R"] {
+            let name = format!("{key}{suffix}");
+            let kept = self.devices.remove(&format!("{name}#before"));
+            let had = self.devices.remove(&name).is_some();
+            if had || kept.is_some() {
+                self.mark_dirty();
+            }
+            if let Some(s) = kept {
+                self.devices.insert(name, s);
+            }
+        }
+    }
+
     /// Latest reading of a device (stored or not).
     pub fn latest(&self, key: &str) -> Option<Point> {
         let s = self.devices.get(key)?;
@@ -677,6 +705,24 @@ mod tests {
         assert!(writer.start_write(&history, |_| Ok(()), || {}));
         writer.finish(&mut history).unwrap().unwrap();
         assert!(!history.is_dirty());
+    }
+
+    #[test]
+    fn separating_brings_back_the_readings_from_before_the_join() {
+        let mut h = History::default();
+        h.record("bt", 1000, 80, false, false, 900);
+        h.record("usb", 1100, 40, false, false, 900);
+        for k in ["usb", "bt"] {
+            h.keep_before_join(k);
+        }
+        h.merge_series("bt", "usb", 900);
+        h.record("usb", 1200, 39, false, false, 900);
+        for k in ["bt", "usb"] {
+            h.back_to_before_join(k);
+        }
+        let levels = |k: &str| h.series(k).iter().map(|p| p.level).collect::<Vec<_>>();
+        assert_eq!((levels("bt"), levels("usb")), (vec![80], vec![40]));
+        assert_eq!(h.keys().count(), 2);
     }
 
     #[test]

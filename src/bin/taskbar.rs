@@ -54,6 +54,8 @@ const REDRAW_EVERY: std::time::Duration = std::time::Duration::from_millis(2_900
 /// A widget drawn as rings for lack of room stays so at least this long.
 const REGROW_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// Opens the menu a notification-area icon asked for (see WM_TRAY).
+const WM_TRAY_MENU: u32 = WM_APP + 32;
 const WM_SYS_DONE: u32 = WM_APP + 30;
 /// A widget changed between its own style and rings for lack of room: draw it again.
 const WM_RESQUEEZE: u32 = WM_APP + 31;
@@ -345,6 +347,8 @@ const ID_RING: usize = 215;
 const ID_CONNECTION_ICONS: usize = 216;
 /// "Colour by level": levels and ring arcs green / yellow / red.
 const ID_LEVEL_COLORS: usize = 218;
+/// "PlayStation battery over Bluetooth": off unless chosen (drivers/playstation.rs, #906).
+const ID_PS_BLUETOOTH: usize = 219;
 
 /// Widget positions (registry WidgetLeft): next to the clock, at the left end, right after the
 /// taskbar icons, right before them (centred icons), or where it was put with the mouse.
@@ -2305,16 +2309,12 @@ impl App {
         }
         // On the main taskbar a child of it, like the devices' widget: it goes behind a game with
         // the taskbar and comes back with it. As a window of its own it flashed over the game and
-        // stayed away when the taskbar came up. A segmented taskbar would cut a child off.
-        let (taskbar, popup) = (self.taskbar, self.strip_popup);
-        let child = |bar: HWND| bar == taskbar && !popup && !segmented(bar);
-        let usable = |bar: HWND, strip: HWND| unsafe {
-            IsWindow(Some(strip)).as_bool()
-                && is_child(strip) == child(bar)
-                && if child(bar) { GetParent(strip).is_ok_and(|p| p == bar) } else { GetWindow(strip, GW_OWNER).is_ok_and(|p| p == bar) }
-        };
+        // stayed away when the taskbar came up. A segmented taskbar would cut a child off. On the
+        // others only while they hide themselves, like the devices' copies there.
+        let (taskbar, popup, hides) = (self.taskbar, self.strip_popup, taskbar_autohides());
+        let child = |bar: HWND| (if bar == taskbar { !popup } else { hides }) && !segmented(bar);
         for (bar, strip) in std::mem::take(&mut self.sensor_strips) {
-            if bars.contains(&bar) && usable(bar, strip) {
+            if bars.contains(&bar) && strip_on(bar, strip, child(bar)) {
                 self.sensor_strips.push((bar, strip));
             } else {
                 self.drop_sensor_strip(strip);
@@ -3801,10 +3801,21 @@ impl App {
             self.sync_mirrors();
             self.sync_crowded();
             self.sync_app_icon();
+            self.keep_reveal_edges();
         } else {
             self.fail_ticks += 1;
             if self.fail_ticks >= FALLBACK_AFTER_TICKS {
                 self.set_fallback(true);
+            }
+        }
+    }
+
+    /// Every widget leaves an auto-hiding taskbar's screen edge to the taskbar.
+    fn keep_reveal_edges(&self) {
+        let hides = taskbar_autohides();
+        for &(bar, strip) in std::iter::once(&(self.taskbar, self.strip)).chain(&self.mirrors).chain(&self.parked).chain(&self.sensor_strips) {
+            if !strip.0.is_null() {
+                keep_reveal_edge(bar, strip, hides);
             }
         }
     }
@@ -3912,7 +3923,12 @@ impl App {
         // Drop copies whose taskbar is gone or no longer wanted.
         let sensors = self.sensor_strips.clone();
         let all_bars = secondary_taskbars();
-        let usable = |bar: HWND, strip: HWND| unsafe { IsWindow(Some(strip)).as_bool() && GetWindow(strip, GW_OWNER).is_ok_and(|p| p == bar) };
+        // A taskbar that hides itself moves its children with its animation; a popup over it came up
+        // late and lingered (#901, PR #902).
+        let hides = taskbar_autohides();
+        let child = |bar: HWND| hides && !segmented(bar);
+        let usable = |bar: HWND, strip: HWND| strip_on(bar, strip, child(bar));
+        let create = |bar: HWND| if child(bar) { create_strip(bar) } else { create_copy(bar) };
         let mut keep = Vec::new();
         for (bar, strip) in std::mem::take(&mut self.mirrors) {
             if bars.contains(&bar) && usable(bar, strip) {
@@ -3950,7 +3966,7 @@ impl App {
             let strip = match self.parked.iter().position(|m| m.0 == bar) {
                 Some(i) => self.parked.remove(i).1,
                 None => {
-                    let Some(strip) = create_copy(bar) else { continue };
+                    let Some(strip) = create(bar) else { continue };
                     dbg_log(&format!("mirror strip {strip:?} on {bar:?}"));
                     strip
                 }
@@ -3963,7 +3979,7 @@ impl App {
             if self.mirrors.iter().any(|m| m.0 == bar) || self.parked.iter().any(|m| m.0 == bar) {
                 continue;
             }
-            if let Some(strip) = create_copy(bar) {
+            if let Some(strip) = create(bar) {
                 dbg_log(&format!("parked strip {strip:?} on {bar:?}"));
                 self.parked.push((bar, strip));
                 added = true;
@@ -7108,6 +7124,10 @@ fn refresh_minutes() -> u32 {
 /// cached (it is checked every few seconds); the menu updates the cache when it is toggled.
 static ON_CHANGE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2); // 2 = not read yet
 
+fn ps_bluetooth() -> bool {
+    batteryhub::util::reg_get_dword(SETTINGS_KEY, batteryhub::drivers::playstation::BT_FULL_VALUE) == Some(1)
+}
+
 fn refresh_on_change() -> bool {
     use std::sync::atomic::Ordering;
     match ON_CHANGE.load(Ordering::Relaxed) {
@@ -7161,6 +7181,52 @@ unsafe extern "system" fn foreground_changed(
     unsafe {
         if let Ok(main) = FindWindowW(MAIN_CLASS, None) {
             let _ = PostMessageW(Some(main), WM_FOREGROUND, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// `strip` is still a widget of ours on `bar`, of the wanted kind: a child of it, or a popup it owns.
+fn strip_on(bar: HWND, strip: HWND, child: bool) -> bool {
+    // GetParent gives a child's parent and a popup's owner.
+    is_our_strip(strip) && is_child(strip) == child && unsafe { GetParent(strip).is_ok_and(|p| p == bar) }
+}
+
+/// What an auto-hiding taskbar leaves at the screen's edge, with some to spare (px at 100 %).
+const REVEAL_EDGE: f32 = 4.0;
+
+/// The part of a widget (`strip`) to keep on a taskbar that hides itself, in the widget's own
+/// coordinates; None when it all stays. `k` px along both long edges of the taskbar `bar` are cut
+/// off: one of them is all that stays on screen while it is hidden, and the pointer there must reach
+/// the taskbar, or the widget showed its card and the taskbar did not come up (#905).
+fn reveal_clip(strip: RECT, bar: RECT, k: i32) -> Option<RECT> {
+    let whole = RECT { left: 0, top: 0, right: strip.right - strip.left, bottom: strip.bottom - strip.top };
+    let mut keep = whole;
+    if bar.right - bar.left >= bar.bottom - bar.top {
+        keep.top = (bar.top + k - strip.top).clamp(0, whole.bottom);
+        keep.bottom = (bar.bottom - k - strip.top).clamp(keep.top, whole.bottom);
+    } else {
+        keep.left = (bar.left + k - strip.left).clamp(0, whole.right);
+        keep.right = (bar.right - k - strip.left).clamp(keep.left, whole.right);
+    }
+    (keep != whole).then_some(keep)
+}
+
+/// Gives `strip` the window region reveal_clip asks for (none when the taskbar stays put).
+fn keep_reveal_edge(bar: HWND, strip: HWND, autohide: bool) {
+    unsafe {
+        let (mut s, mut b) = (RECT::default(), RECT::default());
+        if GetWindowRect(strip, &mut s).is_err() || GetWindowRect(bar, &mut b).is_err() {
+            return;
+        }
+        let dpi = GetDpiForWindow(bar);
+        let scale = if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 };
+        let want = autohide.then(|| reveal_clip(s, b, (REVEAL_EDGE * scale).ceil() as i32)).flatten();
+        let mut now = RECT::default();
+        let have = (GetWindowRgnBox(strip, &mut now) != RGN_ERROR).then_some(now);
+        if want != have {
+            // The window owns the region from here on.
+            let region = want.map(|r| CreateRectRgn(r.left, r.top, r.right, r.bottom));
+            SetWindowRgn(strip, region, true);
         }
     }
 }
@@ -7790,6 +7856,13 @@ unsafe fn show_menu(from: Option<HWND>) {
                 let on_change = if refresh_on_change() { MF_CHECKED } else { MF_UNCHECKED };
                 let _ = AppendMenuW(settings_menu, MF_STRING | on_change, ID_ON_CHANGE, &windows::core::HSTRING::from(tr("Refresh when a device connects or disconnects")));
                 icons.set(settings_menu, ID_ON_CHANGE as u32, false, ui::glyph::USB);
+                let _ = AppendMenuW(
+                    settings_menu,
+                    MF_STRING | check(ps_bluetooth()),
+                    ID_PS_BLUETOOTH,
+                    &windows::core::HSTRING::from(tr("PlayStation battery over Bluetooth (some games then ignore the controller)")),
+                );
+                icons.set(settings_menu, ID_PS_BLUETOOTH as u32, false, ui::glyph::WIFI);
                 let _ = AppendMenuW(settings_menu, MF_SEPARATOR, 0, windows::core::PCWSTR::null());
                 // Language: Windows' language, every built-in and user language, and a new one.
                 if let Ok(sub) = CreatePopupMenu() {
@@ -8154,6 +8227,10 @@ unsafe fn show_menu(from: Option<HWND>) {
                     save_dword("RefreshOnDeviceChange", on as u32);
                     ON_CHANGE.store(on as u8, std::sync::atomic::Ordering::Relaxed);
                 }
+                ID_PS_BLUETOOTH => {
+                    save_dword(batteryhub::drivers::playstation::BT_FULL_VALUE, !ps_bluetooth() as u32);
+                    with_app(|a| a.start_poll());
+                }
                 id if (ID_INTERVAL_BASE..ID_INTERVAL_BASE + INTERVALS.len()).contains(&id) => {
                     let minutes = INTERVALS[id - ID_INTERVAL_BASE].0;
                     save_dword("RefreshMinutes", minutes);
@@ -8514,10 +8591,14 @@ fn device_action(d: &DeviceStatus, action: settings::DeviceAction, devices: &[De
 /// keeps its key, history and settings; the first one's readings and settings are moved under it.
 fn join_devices(from: &DeviceStatus, to: &DeviceStatus) {
     let Some(main) = with_app(|a| a.main) else { return };
-    let question = trf(
-        "Join \"{a}\" and \"{b}\" as one device?\n\nTheir battery history and settings are combined under \"{b}\". Both connections then show one device. They can be separated again from the device menu, but separating deletes their battery history.",
+    let mut question = trf(
+        "Join \"{a}\" and \"{b}\" as one device?\n\nTheir battery history and settings are combined under \"{b}\". Both connections then show one device. They can be separated again from the device menu, which brings back their battery history from before the join.",
         &[("a", &from.name), ("b", &to.name)],
     );
+    // A mouse joined into a keyboard by mistake was easy to do (#818).
+    if from.kind != to.kind && ![from.kind, to.kind].contains(&DeviceKind::Other) {
+        question = format!("{}\n\n{question}", tr("These are different kinds of device. Join them only if they are two connections of one device."));
+    }
     let answer = unsafe {
         MessageBoxW(
             Some(main),
@@ -8555,6 +8636,11 @@ fn on_same_name_prompt() {
 fn perform_join(from: &DeviceStatus, to: &DeviceStatus) {
     with_app(|a| {
         a.save_history_now();
+        // Both as they were, for a separation; the kept one from before its first join only.
+        if !settings::merged_targets(SETTINGS_KEY).values().any(|t| *t == to.key) {
+            a.history.keep_before_join(&to.key);
+        }
+        a.history.keep_before_join(&from.key);
         a.history.merge_series(&from.key, &to.key, batteryhub::history::gap_limit(refresh_minutes()));
         a.history.mark_dirty();
         a.save_history_now();
@@ -8567,9 +8653,10 @@ fn perform_join(from: &DeviceStatus, to: &DeviceStatus) {
     reload_after_merge();
 }
 
-/// Undoes a join for future readings (#644). The menu entry is on the kept device, so clear every
-/// connection joined into it. Both connections get an invisible "already separated" mark, and all
-/// their measurements are dropped: a chart spanning the joined and separated readings is nonsense.
+/// Undoes a join (#644). The menu entry is on the kept device, so clear every connection joined into
+/// it. Both connections get an invisible "already separated" mark, their settings come back, and so do
+/// their measurements from before the join; those taken since are dropped (a chart spanning the
+/// joined and separated readings is nonsense).
 fn separate_device(key: &str) {
     let map = settings::merged_targets(SETTINGS_KEY);
     let mut keys = settings::merged_members(&map, key);
@@ -8581,12 +8668,19 @@ fn separate_device(key: &str) {
     }
     for member in &keys {
         settings::clear_merged(SETTINGS_KEY, member);
+        if let Some(target) = map.get(member) {
+            settings::restore_device_settings(SETTINGS_KEY, member, target);
+        }
     }
     settings::mark_separated(SETTINGS_KEY, &keys);
     with_app(|a| {
         for k in &keys {
-            a.reset_history(k);
+            a.history.back_to_before_join(k);
         }
+        a.history.mark_dirty();
+        a.save_history_now();
+        a.card_cache.clear();
+        batteryhub::dashboard::notify_history_changed();
     });
     reload_after_merge();
     // The joined connection was removed from the strip while merged. Read again right away so both
@@ -9316,9 +9410,16 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 LRESULT(0)
             }
             WM_TRAY => {
+                // Explorer *sends* this one. A menu opened inside it has its drawing messages
+                // refused as sent ones (handle_menu_message) and comes up empty, so it is
+                // opened once this message is done.
                 if matches!((lp.0 & 0xFFFF) as u32, WM_RBUTTONUP | WM_CONTEXTMENU) {
-                    show_menu(None);
+                    let _ = PostMessageW(Some(hwnd), WM_TRAY_MENU, WPARAM(0), LPARAM(0));
                 }
+                LRESULT(0)
+            }
+            WM_TRAY_MENU => {
+                show_menu(None);
                 LRESULT(0)
             }
             WM_MEASUREITEM | WM_DRAWITEM => LRESULT(handle_menu_message(hwnd, msg, wp, lp) as isize),
@@ -9596,6 +9697,19 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_taskbar_edge_is_left_free() {
+        let r = |left, top, right, bottom| RECT { left, top, right, bottom };
+        // A bottom taskbar, shown and tucked away: the same rows of a full-height widget go.
+        for y in [1032, 1078] {
+            assert_eq!(reveal_clip(r(1500, y, 1600, y + 48), r(0, y, 1920, y + 48), 4), Some(r(0, 4, 100, 44)));
+        }
+        // A widget clear of both edges stays whole.
+        assert_eq!(reveal_clip(r(1500, 1040, 1600, 1072), r(0, 1032, 1920, 1080), 4), None);
+        // A vertical taskbar: the columns at its sides.
+        assert_eq!(reveal_clip(r(0, 900, 62, 950), r(0, 0, 62, 1080), 4), Some(r(4, 0, 58, 50)));
+    }
 
     #[test]
     fn same_name_offer_is_made_once_per_pair() {

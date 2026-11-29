@@ -17,6 +17,8 @@
 //! * The Ultra-Link 8K receiver (3434:D028) and the M5 on its cable (D048), on FFC1:0001 (64-byte
 //!   reports): `B3 06` is answered by `B4 06`, byte 20 = level in bits 0..6, charging in bit 7. From
 //!   HaloBattery (MIT, providers/keychron.py, after keychron-battery-dkms). Only this read is sent.
+//!   The Link-KM receiver (D026) answers it too for a mouse such as the M6 8K (HaloBattery #270,
+//!   checked there against Keychron Launcher); a Nape Pro on it is keychron_nape.rs's, polled first.
 #![allow(clippy::doc_overindented_list_items)]
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
@@ -181,9 +183,15 @@ fn poll_keyboard(ctx: &mut PollContext, rpid: u16) {
 
 /// The Ultra-Link 8K receiver and the cable that speaks the same read.
 fn poll_8k(ctx: &mut PollContext) {
-    // D029: a mouse on the Link-KM receiver answers the same read (the original C++ BatteryHub, checked
-    // there with an M6); the receiver also serves keyboards, so it is only listed once it answers.
-    for (pid, name, via) in [(0xD048u16, "Keychron M5", "USB cable"), (0xD028, "Keychron Ultra-Link 8K", "2.4 GHz receiver"), (0xD029, "Keychron mouse", "2.4 GHz receiver")] {
+    // D029 / D026: a mouse on this receiver answers the same read (D029: the original C++ BatteryHub,
+    // checked there with an M6); these receivers also serve other devices, so they are only listed
+    // once they answer.
+    for (pid, name, via) in [
+        (0xD048u16, "Keychron M5", "USB cable"),
+        (0xD028, "Keychron Ultra-Link 8K", "2.4 GHz receiver"),
+        (0xD029, "Keychron mouse", "2.4 GHz receiver"),
+        (0xD026, "Keychron mouse", "2.4 GHz receiver"),
+    ] {
         if ctx.is_claimed(VID, pid) {
             continue;
         }
@@ -200,7 +208,7 @@ fn poll_8k(ctx: &mut PollContext) {
         };
         let s = match (0..3).find_map(|_| d.ask(&vgn_kc2::request(), 500, vgn_kc2::status)) {
             Some((percent, charging)) => DeviceStatus { percent, charging, ..base },
-            None if pid == 0xD029 => continue,
+            None if matches!(pid, 0xD029 | 0xD026) => continue,
             None => DeviceStatus { connected: false, ..base },
         };
         ctx.add(s, VID, pid);

@@ -1,4 +1,4 @@
-# BatteryHub v2.1 (Rust)
+# BatteryHub v2.1.1 (Rust)
 
 An ultra-lightweight Rust implementation of BatteryHub for Windows, a recode of [krisgfx9/Wireless-Device-Battery-Monitor](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor). All credit for the original idea, look and device protocols goes to the original project.
 
@@ -6,10 +6,32 @@ An ultra-lightweight Rust implementation of BatteryHub for Windows, a recode of 
 
 | File | |
 |---|---|
-| `BatteryHub-Taskbar-Setup-v2.1.exe` | Setup: Install / Update / Uninstall |
+| `BatteryHub-Taskbar-Setup-v2.1.1.exe` | Setup: Install / Update / Uninstall |
 | `SHA256SUMS.txt` | Checksum |
 
 Already installed? Use *Check for updates...* in the right-click menu (v1.1 and later), or run the new setup and click **Update**. Your settings and autostart choice are kept.
+
+## New in v2.1.1
+
+### Fixed
+
+- The right-click menu came up **empty** when opened from a notification-area icon (a v2.1 bug).
+- **DualSense / DualShock 4 over Bluetooth:** BatteryHub no longer switches the controller to full reports by itself, which stopped input in some games (#906).
+- **Auto-hidden taskbar:** the widget leaves the screen's edge free, so the taskbar can come up there (#905). On other monitors the widgets now move with the taskbar (#901, the idea of [ncbachh](https://github.com/ncbachh)'s #902).
+- Fantech Raigor III no longer shows a false 64%; it shows `?`, as its receiver gives no level (#904).
+- AULA F87 Pro V2 on `0C45:FEFE`: the keyboard's whole device-info request is sent. Not tried on hardware here.
+- Separating joined connections brings back the settings and battery history from before the join, for joins made from this version on (#818).
+
+### Added
+
+- Rapoo VT9 PRO: charging and full state, by [zhixia11](https://github.com/zhixia11) (#897).
+- Keychron M6 and similar mice on the Link-KM receiver `3434:D026`. Not tried on hardware here.
+- *Settings* → **PlayStation battery over Bluetooth** (off by default): shows the level again, but some games then ignore the controller until it is turned off and on.
+- A warning before joining devices of different kinds (#818).
+
+### Changed
+
+- PlayStation controllers over Bluetooth show `?` unless that option is on, or Steam or a game has already switched them to full reports. USB works as before.
 
 ## New in v2.1
 

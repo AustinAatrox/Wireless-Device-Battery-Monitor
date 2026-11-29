@@ -11,6 +11,11 @@
 //!
 //! The page holds the last radio report, so a sleeping mouse keeps its last value. No charging flag.
 //! Only this read is sent.
+//!
+//! On a Raigor III that byte is not a level (issue #904, page dumps from empty to full): it is 40
+//! while the mouse is linked and 00 while it is off, which the earlier verification showed as "64 %".
+//! So 40 means "there, level unknown" and 00 "off"; other values are kept as a level.
+//! shortcut: a mouse on this dongle that does report levels shows "?" at exactly 64 %.
 use crate::device::{DeviceKind, DeviceStatus, PollContext};
 use crate::hid::{HidColl, HidDev};
 use crate::util::{Deadline, hex4};
@@ -20,19 +25,29 @@ const PIDS: [u16; 2] = [0x0066, 0x0064];
 const REPORT: u8 = 0xB5;
 const REQUEST: [u8; 8] = [REPORT, 0x05, 0, 0, 0, 0, 0, 0];
 const WAIT_MS: u64 = 1200;
+const LINKED: u8 = 0x40;
 
-/// Level % from one input report, if it carries it.
-pub fn decode(r: &[u8]) -> Option<i32> {
+/// The status byte of one input report, if it carries it.
+fn status(r: &[u8]) -> Option<u8> {
     if r.len() != 8 || r[0] != REPORT {
         return None;
     }
     if r[1] == 0x05 && r[2] == 0x94 && r[3] == 0x04 && r[6] <= 100 {
-        return Some(r[6] as i32);
+        return Some(r[6]);
     }
-    (r[1] == 0x67 && r[7] <= 100).then_some(r[7] as i32)
+    (r[1] == 0x67 && r[7] <= 100).then_some(r[7])
 }
 
-fn read(c: &HidColl) -> Option<i32> {
+/// `(percent, connected)` from one input report; percent -1 = not known.
+pub fn decode(r: &[u8]) -> Option<(i32, bool)> {
+    status(r).map(|b| match b {
+        0 => (-1, false),
+        LINKED => (-1, true),
+        level => (level as i32, true),
+    })
+}
+
+fn read(c: &HidColl) -> Option<(i32, bool)> {
     let d = HidDev::open(c)?;
     d.flush();
     if !d.write(&REQUEST) {
@@ -40,8 +55,8 @@ fn read(c: &HidColl) -> Option<i32> {
     }
     let end = Deadline::in_ms(WAIT_MS);
     while !end.passed() {
-        if let Some(level) = d.read(end.left_ms().min(200)).and_then(|r| decode(&r)) {
-            return Some(level);
+        if let Some(found) = d.read(end.left_ms().min(200)).and_then(|r| decode(&r)) {
+            return Some(found);
         }
     }
     None
@@ -53,7 +68,7 @@ pub fn poll(ctx: &mut PollContext) {
             continue;
         }
         let colls = ctx.find(VID, pid, |c| c.page() == 0xFFB5 && c.usage() == 0x0001 && c.in_len() == 8 && c.out_len() == 8);
-        let Some(level) = colls.iter().find_map(read) else { continue };
+        let Some((percent, connected)) = colls.iter().find_map(read) else { continue };
         ctx.add(
             DeviceStatus {
                 key: format!("raigor:{}:{}", hex4(VID), hex4(pid)),
@@ -62,7 +77,8 @@ pub fn poll(ctx: &mut PollContext) {
                 via: "2.4 GHz receiver".into(),
                 hw: Some((VID, pid)),
                 grace_sec: 1800,
-                percent: level,
+                percent,
+                connected,
                 ..Default::default()
             },
             VID,
@@ -77,10 +93,11 @@ mod tests {
 
     #[test]
     fn replies() {
-        // The documented chunk 94: 35 09 40 38 -> 64 %.
-        assert_eq!(decode(&[0xB5, 0x05, 0x94, 0x04, 0x35, 0x09, 0x40, 0x38]), Some(64));
+        // The documented chunk 94: 35 09 40 38. 40 is the link flag, not 64 % (#904).
+        assert_eq!(decode(&[0xB5, 0x05, 0x94, 0x04, 0x35, 0x09, 0x40, 0x38]), Some((-1, true)));
         assert_eq!(decode(&[0xB5, 0x05, 0x90, 0x04, 0x35, 0x09, 0x40, 0x38]), None);
-        assert_eq!(decode(&[0xB5, 0x67, 1, 2, 3, 4, 0, 55]), Some(55));
+        assert_eq!(decode(&[0xB5, 0x67, 1, 2, 3, 4, 0, 0]), Some((-1, false)));
+        assert_eq!(decode(&[0xB5, 0x67, 1, 2, 3, 4, 0, 55]), Some((55, true)));
         assert_eq!(decode(&[0xB5, 0x67, 1, 2, 3, 4, 0, 0xFF]), None);
         assert_eq!(decode(&[0xB4, 0x05, 0x94, 0x04, 0, 0, 50, 0]), None);
     }
