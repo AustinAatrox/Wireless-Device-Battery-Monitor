@@ -4,8 +4,11 @@
 //!   input report `BB B0 42 40 06 01 15` by itself about every 3 seconds on the vendor collection
 //!   FF00:0002 (7-byte input / 7-byte output). The last byte is the battery level in percent: in
 //!   issue #374 the receiver reported `15` (21) while Rapoo's software showed 21 %, and at 37 %
-//!   the same receiver sent `25`, with every other byte unchanged. None of the other bytes are
-//!   interpreted (no charging state is documented there).
+//!   the same receiver sent `25`, with every other byte unchanged. Byte 5 is the charge state:
+//!   `01` on battery, `02` while charging (captured live on a VT9 PRO: at 95 % `.. 06 01 5F`, then
+//!   charging `.. 06 02 5F` while the level rose to 96 %, and `.. 06 01 62` again after unplugging
+//!   at 98 %). Bit 1 is read as the charging flag, like the VT7's report below. The VT9 Air's
+//!   1200 sends the same frame; its charge byte is assumed to mean the same (not checked there).
 //! * VT3 Max Gen2 on its 2.4 GHz receiver (PID 1417, issue #424). The same collection is 19 bytes
 //!   and pushes report `07` every 6-10 s while idle, faster while active:
 //!   `07 20 00 20 03 20 03 00 4C 00 03 01 01 17 46 00 00 01 B8` was captured at 76 %. Byte 8 is
@@ -75,9 +78,10 @@ const VT3SE_QUICK_MS: u64 = 800;
 /// Exact feature report (report ID 0x00 + 8-byte payload) that makes a VT3SE answer.
 pub const TRIGGER: [u8; 9] = [0x00, 0x80, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x7E];
 
-/// Battery level from one legacy input report, if it is the receiver's status report.
-pub fn decode(r: &[u8]) -> Option<i32> {
-    (r.len() == REPORT_LEN && r[..2] == HEADER && (1..=100).contains(&r[6])).then(|| r[6] as i32)
+/// `(percent, charging)` from one legacy input report, if it is the receiver's status report.
+/// Charging is byte 5 bit 1 (`02` while charging, `01` on battery), as captured on a VT9 PRO.
+pub fn decode(r: &[u8]) -> Option<(i32, bool)> {
+    (r.len() == REPORT_LEN && r[..2] == HEADER && (1..=100).contains(&r[6])).then(|| (r[6] as i32, r[5] & 0x02 != 0))
 }
 
 /// `(percent, charging)` from a VT3 Max Gen2 status report.
@@ -155,7 +159,7 @@ fn poll_all(ctx: &mut PollContext, quick: bool) {
             continue;
         }
         let colls = ctx.find(VID, pid, |c| c.page() == 0xFF00 && c.usage() == 0x0002 && c.in_len() as usize == REPORT_LEN);
-        if let Some(level) = colls.iter().find_map(|c| listen(c, LISTEN_MS, decode)) {
+        if let Some((percent, charging)) = colls.iter().find_map(|c| listen(c, LISTEN_MS, decode)) {
             ctx.add(
                 DeviceStatus {
                     key: format!("rapoo:{}", hex4(pid).to_lowercase()),
@@ -164,7 +168,8 @@ fn poll_all(ctx: &mut PollContext, quick: bool) {
                     via: "2.4 GHz receiver".into(),
                     hw: Some((VID, pid)),
                     grace_sec: 1800,
-                    percent: level,
+                    percent,
+                    charging,
                     ..Default::default()
                 },
                 VID,
@@ -283,8 +288,17 @@ mod tests {
     #[test]
     fn captured_levels() {
         // Issue #374: Rapoo's software showed 21 % for this frame, and later 37 % for `.. 25`.
-        assert_eq!(decode(&frame(21)), Some(21));
-        assert_eq!(decode(&frame(0x25)), Some(37));
+        assert_eq!(decode(&frame(21)), Some((21, false)));
+        assert_eq!(decode(&frame(0x25)), Some((37, false)));
+    }
+
+    #[test]
+    fn vt9_pro_charge_state_captured() {
+        // Live on a VT9 PRO: 95 % on battery, charging at 96 %, 98 % again after unplugging.
+        assert_eq!(decode(&[0xBB, 0xB0, 0x42, 0x40, 0x06, 0x01, 0x5F]), Some((95, false)));
+        assert_eq!(decode(&[0xBB, 0xB0, 0x42, 0x40, 0x06, 0x02, 0x5F]), Some((95, true)));
+        assert_eq!(decode(&[0xBB, 0xB0, 0x42, 0x40, 0x06, 0x01, 0x62]), Some((98, false)));
+        // The VT9 Air shares the frame; its charge byte is assumed to mean the same.
     }
 
     #[test]
