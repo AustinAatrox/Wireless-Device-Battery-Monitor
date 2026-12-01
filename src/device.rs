@@ -600,6 +600,7 @@ pub fn poll_hardware(ids: &[(u16, u16)]) -> Vec<DeviceStatus> {
     drivers::dareu::poll(&mut ctx);
     drivers::dareu_em901x::poll(&mut ctx);
     drivers::niceboy::poll(&mut ctx);
+    drivers::nuphy::poll(&mut ctx);
     drivers::raigor::poll(&mut ctx);
     drivers::fractal::poll(&mut ctx);
     drivers::audeze::poll(&mut ctx);
@@ -843,6 +844,7 @@ fn poll_with(colls: Vec<HidColl>) -> Vec<DeviceStatus> {
     drivers::dareu::poll(&mut ctx);
     drivers::dareu_em901x::poll(&mut ctx);
     drivers::niceboy::poll(&mut ctx);
+    drivers::nuphy::poll(&mut ctx);
     drivers::raigor::poll(&mut ctx);
     drivers::fractal::poll(&mut ctx);
     drivers::audeze::poll(&mut ctx);

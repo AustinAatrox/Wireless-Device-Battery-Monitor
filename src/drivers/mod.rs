@@ -109,6 +109,7 @@ pub mod niceboy;
 pub mod msi;
 pub mod ninjutso;
 pub mod nothing_ear;
+pub mod nuphy;
 pub mod nzxt;
 pub mod piao;
 pub mod playstation;
