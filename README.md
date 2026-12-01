@@ -487,7 +487,7 @@ If the slots are hidden, separated, or too narrow for the strip, BatteryHub uses
 | Sony INZONE H9 / H7 (first generation), INZONE Buds; PULSE Explore | `054C:0E53` over the dongle's serial port (close INZONE Hub), `054C:0EC2`, `054C:0ECC`; not tried on hardware here, [#799](../../issues/799) |
 | Razer BlackShark V2 Pro (2020), V2 HyperSpeed, Barracuda Pro | `1532:0528`, `1532:0565`, `1532:053A` (as read by the original C++ BatteryHub 1.1.1; not tried on hardware here) |
 | AULA HERO 68 Air, HERO 75 HE | The "8K Wireless Receiver" `372E:106C`: level and charging (from [the C++ BatteryHub as continued by umuterdev](https://github.com/umuterdev/BatteryHub) (GPL-3.0), read there on a HERO 68 Air from a capture of AULA Hub; the HERO 75 HE is untried; not tried on hardware here) |
-| ATK A9 PLUS 2.0 NK | `373B:1263`, the read of the NANO dongle on the same collections; not confirmed on this id |
+| ATK A9 PLUS 2.0 NK, ATK A9 Pro Max 2.0 NK, VXE R1 SE+ (Nearlink) | `373B:1263` / `1264` / `12DC`, the read of the NANO dongle on the same collections (OpenMouse's ATK catalog lists all three with them); not confirmed on these ids |
 | HATOR Quasar 3WL, DAREU CM610 MAX, DAREU AE6 V2 | `379A:0CF0`, `260D:1156`, `260D:1261`, CompX report 8: the same collections as the other receivers; not confirmed on these ids ([#926](../../issues/926), [#927](../../issues/927)) |
 | HATOR SKYFALL 65 MAG WL | `379A:1803`, the Rongyuan receiver status read on the same collection; not confirmed on this id |
 | Ardor Gaming Prime, Ironcat One Pro | `25A7:FA59`, `25A7:FA3F`, the Redragon (Areson) read on the same two collections; not confirmed on these ids |
