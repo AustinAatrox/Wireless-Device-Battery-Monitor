@@ -21,7 +21,9 @@
 //! this protocol (the Redragon K673 ignores it, and every request wakes it), so a receiver that has
 //! never answered is asked less and less often once it has stayed silent for 5 minutes (5, 10, 20,
 //! 40 minutes, then hourly). While a keyboard that has answered sleeps, the app shows it asleep
-//! with its last level; it is then asked at most every ASLEEP_QUERY_EVERY.
+//! with its last level; it is then asked at most every ASLEEP_QUERY_EVERY. A request starts a
+//! keyboard's sleep timer over (#954), so while nobody has used the PC for USER_AWAY a keyboard that
+//! has answered isn't asked at all, and its last level is shown dimmed.
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -29,6 +31,8 @@ use std::time::{Duration, Instant};
 use crate::device::{DeviceKind, DeviceStatus, PollContext};
 use crate::hid::{self, HidColl, HidDev};
 use crate::util::{Deadline, hex4};
+use windows::Win32::System::SystemInformation::GetTickCount;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 
 /// 41E4:2004 is the receiver of the MCHOSE G98 V2 / G98 Pro (#933): the same request, read on both
 /// in HaloBattery (#378 there) and FerrisPulse; not tried on hardware here.
@@ -59,6 +63,25 @@ const BACKOFF_AFTER: Duration = Duration::from_secs(5 * 60);
 const FIRST_BACKOFF: Duration = Duration::from_secs(5 * 60);
 const MAX_BACKOFF: Duration = Duration::from_secs(60 * 60);
 const ASLEEP_QUERY_EVERY: Duration = Duration::from_secs(60);
+const USER_AWAY: Duration = Duration::from_secs(30);
+
+/// Time since the last keyboard or mouse input; zero when Windows doesn't say.
+fn idle() -> Duration {
+    let mut last = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    unsafe {
+        if !GetLastInputInfo(&mut last).as_bool() {
+            return Duration::ZERO;
+        }
+        Duration::from_millis(u64::from(GetTickCount().wrapping_sub(last.dwTime)))
+    }
+}
+
+/// While the user is away, a keyboard that has answered isn't asked: Some(what is listed instead),
+/// which is nothing for one that had already stopped answering.
+fn left_alone(idle: Duration, last: Option<&DeviceStatus>, silent: bool) -> Option<Option<DeviceStatus>> {
+    let last = last.filter(|_| idle >= USER_AWAY)?;
+    Some((!silent).then(|| DeviceStatus { asleep: true, ..last.clone() }))
+}
 
 fn sum(b: &[u8]) -> u8 {
     b.iter().fold(0u8, |a, &x| a.wrapping_add(x))
@@ -140,6 +163,9 @@ struct State {
     /// The last level read off the cable (or at full), and when.
     before: Option<(i32, u64)>,
     answered: bool,
+    /// The last reading, and whether the keyboard has left a request unanswered since.
+    last: Option<DeviceStatus>,
+    silent: bool,
     misses: u32,
     backoffs: u32,
     first_miss: Option<Instant>,
@@ -227,6 +253,12 @@ pub fn poll(ctx: &mut PollContext) {
         if colls.is_empty() || ctx.is_claimed(vid, pid) {
             continue;
         }
+        if let Some(shown) = with((vid, pid), |s| left_alone(idle(), s.last.as_ref(), s.silent)) {
+            if let Some(s) = shown {
+                ctx.add(s, vid, pid);
+            }
+            continue;
+        }
         if with((vid, pid), |s| s.next_try.is_some_and(|t| Instant::now() < t)) {
             continue;
         }
@@ -239,6 +271,7 @@ pub fn poll(ctx: &mut PollContext) {
         let Some((c, d, (level, charging))) = found else {
             with((vid, pid), |s| {
                 if s.answered {
+                    s.silent = true;
                     s.next_try = Some(now + ASLEEP_QUERY_EVERY);
                     return;
                 }
@@ -277,6 +310,10 @@ pub fn poll(ctx: &mut PollContext) {
             grace_sec: 1800,
             ..Default::default()
         };
+        with((vid, pid), |st| {
+            let measured_at = s.measured_at.or_else(|| Some(crate::history::now_secs()));
+            st.last = Some(DeviceStatus { measured_at, ..s.clone() });
+        });
         ctx.add(s, vid, pid);
     }
 }
@@ -284,6 +321,17 @@ pub fn poll(ctx: &mut PollContext) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_keyboard_is_left_alone_while_the_user_is_away() {
+        let last = DeviceStatus { percent: 60, ..Default::default() };
+        let away = USER_AWAY;
+        assert!(left_alone(Duration::from_secs(1), Some(&last), false).is_none()); // in use: asked
+        assert!(left_alone(away, None, false).is_none()); // never read: asked
+        let shown = left_alone(away, Some(&last), false).unwrap().unwrap();
+        assert_eq!((shown.percent, shown.asleep), (60, true));
+        assert!(left_alone(away, Some(&last), true).unwrap().is_none()); // already silent
+    }
 
     #[test]
     fn level_while_charging() {
