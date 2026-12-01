@@ -726,6 +726,8 @@ BatteryHub is not made by one person alone. Thank you to everyone who helped!
 - **[@Demonica22](https://github.com/Demonica22)**: Keychron K10 HE ANSI, tested on hardware (#916).
 - **[@byAmios](https://github.com/byAmios)**: HECATE G5 Max fixes (#929).
 - **[@gyq180](https://github.com/gyq180)**: Razer DPI stages on the hover card, from their fork.
+- **[@riyazalsodie](https://github.com/riyazalsodie)**: the Bangla (বাংলা) translation (#949).
+- **[@ri-v-al](https://github.com/ri-v-al)**: CPU and NVIDIA GPU temperatures on the taskbar (#991).
 - **[@highemissions](https://github.com/highemissions)**: the 8BitDo Ultimate 3C+ read, checked on the controller (#911).
 - **[@igoredm](https://github.com/igoredm)**: `batteryhub-json` (#908).
 - **feshuo** (Discord): the recordings behind AJAZZ AJ139P V3 MAX support.
@@ -741,7 +743,7 @@ BatteryHub is not made by one person alone. Thank you to everyone who helped!
 - **[@BatuDege](https://github.com/BatuDege)**: NZXT Lift Elite (#184).
 - **[@NeroHole](https://github.com/NeroHole)**: SinoWealth receivers, Redragon M602-KS (#111).
 - **[@Bacurovisk](https://github.com/Bacurovisk)**: Logitech G321 LIGHTSPEED (#107), Portuguese (Brazil) and translatable connection names (#222, #237), decimal separator per language (#255), Logitech devices kept as one on LIGHTSPEED receivers (#602).
-- **[@denwir](https://github.com/denwir)**: GameSir G7 Pro 8K, tested on hardware (#238); in v2.1: battery history, G435 and update-download fixes and hardening (#870–#880), MCHOSE G87 V3 and G75 PRO V2, Cyberlynx RX75 Pro (#889, #891–#893).
+- **[@denwir](https://github.com/denwir)**: GameSir G7 Pro 8K, tested on hardware (#238); in v2.1: battery history, G435 and update-download fixes and hardening (#870–#880), MCHOSE G87 V3 and G75 PRO V2, Cyberlynx RX75 Pro (#889, #891–#893); after v2.2: edge-case fixes (#958) and marking disconnected devices in the dashboard (#960).
 - **[@elcio96](https://github.com/elcio96)**: Smailwolf RS6, tested on hardware (#233), its checksum below 100 % (#494).
 - **[@PromiseTzZ](https://github.com/PromiseTzZ)**: VGN Dragonfly 3 Pro, tested on hardware (#272).
 - **[@adskiykrik](https://github.com/adskiykrik)**: HyperX Cloud Stinger 3 Wireless, tested on hardware (#313).
