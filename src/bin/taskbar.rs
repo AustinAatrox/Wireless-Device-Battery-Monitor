@@ -4105,7 +4105,7 @@ impl App {
                         let _ = GetWindowRect(rebar, &mut rr);
                         let _ = GetWindowRect(tray, &mut tr);
                         let mut tl = POINT { x: rr.left, y: rr.top };
-                        let mut tp = POINT { x: tr.left, y: tr.top };
+                        let mut tp = POINT { x: tray_start(self.taskbar, tr.left), y: tr.top };
                         let _ = ScreenToClient(self.taskbar, &mut tl);
                         let _ = ScreenToClient(self.taskbar, &mut tp);
                         if tp.x > tl.x {
@@ -4358,7 +4358,7 @@ impl App {
                     && tray_rect.bottom > br.top
             });
             let right = if has_tray {
-                tray_rect.left
+                tray_start(bar, tray_rect.left)
             } else {
                 match FindWindowExW(Some(bar), None, w!("ClockButton"), None) {
                     Ok(clock) if !clock.0.is_null() && IsWindowVisible(clock).as_bool() => {
@@ -4657,7 +4657,8 @@ impl App {
             } else {
                 None
             };
-            let Some(left) = dock.or_else(|| self.widget_left(self.taskbar, bar, tr.left, self.mv.size.cx, self.scale(), &lay)) else {
+            let right = tray_start(self.taskbar, tr.left);
+            let Some(left) = dock.or_else(|| self.widget_left(self.taskbar, bar, right, self.mv.size.cx, self.scale(), &lay)) else {
                 self.forget_room(self.taskbar);
                 return;
             };
@@ -4676,7 +4677,7 @@ impl App {
                 }
             }
             // Not enough room beside the task buttons: rings, else hidden here (see tick).
-            let room = dock.is_some() || self.room_or_squeeze(self.strip, self.taskbar, bar, left, top, self.mv.size.cx, tr.left, self.scale(), &lay);
+            let room = dock.is_some() || self.room_or_squeeze(self.strip, self.taskbar, bar, left, top, self.mv.size.cx, right, self.scale(), &lay);
             self.rooms.borrow_mut().insert(self.taskbar.0 as isize, room);
             if room {
                 self.no_room_since = None;
@@ -8881,6 +8882,27 @@ const TASKBAR_PARTS: [&str; 16] = [
     "SIBTrayButton",
     "BatteryHub.Taskbar.Strip",
 ];
+
+/// Screen x where the room left of the notification area (from `tray_left`) ends: Windows 10 puts
+/// "News and interests" there, in a window of its own (#962), whose class depends on the build
+/// (DynamicContent1 is the search highlights button, elsewhere on the taskbar).
+/// shortcut: the two classes other tools know of; not tried on Windows 10 here.
+fn tray_start(bar: HWND, tray_left: i32) -> i32 {
+    for class in [w!("ShellFeedsTaskbarViewWindow"), w!("DynamicContent2")] {
+        unsafe {
+            let mut r = RECT::default();
+            if let Ok(feeds) = FindWindowExW(Some(bar), None, class, None)
+                && IsWindowVisible(feeds).as_bool()
+                && GetWindowRect(feeds, &mut r).is_ok()
+                && r.right > r.left
+                && r.left < tray_left
+            {
+                return r.left;
+            }
+        }
+    }
+    tray_left
+}
 
 /// x ranges (client coordinates of `bar`) of other programs' windows embedded in the taskbar,
 /// such as network or CPU meters: direct child windows that are not part of the taskbar.
