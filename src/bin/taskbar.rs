@@ -2304,7 +2304,7 @@ impl App {
     fn sensor_list(&self, bar: HWND) -> Vec<DeviceStatus> {
         let look = self.look_for_bar(bar);
         let list = self.sensors.iter().map(|s| &s.status).filter(|s| look.sensor_enabled(s) && !look.hidden.contains(&s.key)).cloned().collect();
-        sensor_rows(list, &self.sensor_layout(bar).order)
+        sensor_rows(list, &self.sensor_layout(bar).order, look.ring)
     }
 
     /// Device `i` of the widget in `strip` (its hit ranges count that way).
@@ -2734,6 +2734,23 @@ impl App {
                         pieces.push(b);
                     }
                 }
+                continue;
+            }
+            if self.ring && d.percent < 0 && let Some(celsius) = d.temp {
+                // A temperature in ring style: a ring of its own, filled from 0 to 100 °C, and the
+                // reading beside it (the load of the same processor has its own ring).
+                let hot = celsius >= batteryhub::sysmon::HOT_C;
+                let color = if hot { red } else { own };
+                let (dpx, thick) = (px(28.0), (2.5 * s).max(2.0));
+                let icon = device_icon(d, ring_font, light);
+                let (base, arc) = ring_masks_with(&icon, dpx, thick, celsius.clamp(0, 100) as f32 / 100.0, 0.0, 1.0);
+                let mut p = Piece::new(Some(i), base, icon_tint(hot), alpha, px(4.0));
+                p.second = Some((arc, color));
+                p.glow = glow;
+                pieces.push(p);
+                let label = self.temperature_unit.display(f64::from(celsius));
+                let reading = sensor_mask(self.level_mask(&d.key, &label, celsius, text, light), &label, text, light);
+                pieces.push(Piece::new(Some(i), reading, color, alpha, 0));
                 continue;
             }
             if self.ring && d.percent >= 0 && d.temp.is_none() {
@@ -9330,9 +9347,10 @@ fn squeeze_step(can_squeeze: bool, squeezed: bool, fits: bool, full: impl FnOnce
     }
 }
 
-/// Joins the visible readings for one processor. Each source keeps its own key and history.
-fn sensor_rows(mut readings: Vec<DeviceStatus>, order: &[String]) -> Vec<DeviceStatus> {
-    for kind in [DeviceKind::Cpu, DeviceKind::Gpu] {
+/// Joins the visible readings for one processor. Each source keeps its own key and history. In ring
+/// style they stay apart: the load has its ring, the temperature a ring of its own.
+fn sensor_rows(mut readings: Vec<DeviceStatus>, order: &[String], ring: bool) -> Vec<DeviceStatus> {
+    for kind in [DeviceKind::Cpu, DeviceKind::Gpu].into_iter().filter(|_| !ring) {
         if let Some(load) = readings.iter().position(|s| s.kind == kind && s.percent >= 0)
             && let Some(temp) = readings.iter().position(|s| s.kind == kind && s.percent < 0 && s.temp.is_some())
         {
@@ -10418,16 +10436,21 @@ mod tests {
 
     #[test]
     fn processor_readings_share_a_taskbar_row_when_both_are_visible() {
+        let cpu_load_again = || DeviceStatus { key: "sys:cpu".into(), kind: DeviceKind::Cpu, percent: 5, ..Default::default() };
         let cpu_load = DeviceStatus { key: "sys:cpu".into(), kind: DeviceKind::Cpu, percent: 5, ..Default::default() };
         let gpu_load = DeviceStatus { key: "sys:gpu".into(), kind: DeviceKind::Gpu, percent: 8, ..Default::default() };
         let ram = DeviceStatus { key: "sys:ram".into(), kind: DeviceKind::Memory, percent: 60, ..Default::default() };
         let cpu_temp = DeviceStatus { key: "sys:cpu-temp".into(), kind: DeviceKind::Cpu, temp: Some(88), ..Default::default() };
         let gpu_temp = DeviceStatus { key: "sys:gpu-temp".into(), kind: DeviceKind::Gpu, temp: Some(55), ..Default::default() };
-        let rows = sensor_rows(vec![gpu_load, ram.clone(), cpu_load, gpu_temp.clone(), cpu_temp.clone()], &[]);
+        let rows = sensor_rows(vec![gpu_load, ram.clone(), cpu_load, gpu_temp.clone(), cpu_temp.clone()], &[], false);
         assert_eq!(rows.iter().map(|s| s.key.as_str()).collect::<Vec<_>>(), ["sys:cpu", "sys:ram", "sys:gpu"]);
         assert_eq!(rows.iter().map(DeviceStatus::level).collect::<Vec<_>>(), ["5% 88 °C", "60%", "8% 55 °C"]);
 
-        let rows = sensor_rows(vec![ram, gpu_temp, cpu_temp], &[]);
+        // Ring style keeps the temperature apart: a ring of its own beside the load's.
+        let rows = sensor_rows(vec![cpu_load_again(), cpu_temp.clone()], &[], true);
+        assert_eq!(rows.iter().map(|s| s.key.as_str()).collect::<Vec<_>>(), ["sys:cpu", "sys:cpu-temp"]);
+
+        let rows = sensor_rows(vec![ram, gpu_temp, cpu_temp], &[], false);
         assert_eq!(rows.iter().map(|s| s.key.as_str()).collect::<Vec<_>>(), ["sys:cpu-temp", "sys:ram", "sys:gpu-temp"]);
         assert_eq!(rows[2].level_in(TemperatureUnit::Fahrenheit), "131 °F");
     }

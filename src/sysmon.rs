@@ -347,6 +347,34 @@ const THERMAL_ZONES: GUID = GUID::from_u128(0x52bc5412_dac2_449c_8bc2_96443888fe
 struct ThermalZones {
     query: HANDLE,
     buffer: Vec<u64>,
+    plausible: Plausible,
+}
+
+/// Below this (°C) a thermal zone is not a processor: some boards expose one fixed zone at 290 K
+/// (17 °C), which is what this showed as the CPU temperature.
+const COLDEST_CPU_C: i32 = 25;
+/// A zone that gives the same reading this many times in a row (10 minutes) is a placeholder.
+const FLAT_READS: u32 = 300;
+
+#[derive(Default)]
+struct Plausible {
+    last: Option<i32>,
+    same: u32,
+}
+
+impl Plausible {
+    /// The reading, or None while it is one no processor gives.
+    fn accept(&mut self, celsius: i32) -> Option<i32> {
+        if celsius < COLDEST_CPU_C {
+            return None;
+        }
+        if self.last == Some(celsius) {
+            self.same = self.same.saturating_add(1);
+        } else {
+            (self.last, self.same) = (Some(celsius), 0);
+        }
+        (self.same < FLAT_READS).then_some(celsius)
+    }
 }
 
 impl ThermalZones {
@@ -364,7 +392,7 @@ impl ThermalZones {
         if unsafe { PerfOpenQueryHandle(PCWSTR::null(), &mut query) } != ERROR_SUCCESS.0 {
             return None;
         }
-        let zones = Self { query, buffer: vec![0; 32] };
+        let zones = Self { query, buffer: vec![0; 32], plausible: Plausible::default() };
         let result = unsafe { PerfAddCounters(query, (&raw mut spec).cast(), size_of::<Query>() as u32) };
         (result == ERROR_SUCCESS.0 && spec.id.Status == ERROR_SUCCESS.0).then_some(zones)
     }
@@ -383,7 +411,8 @@ impl ThermalZones {
             return None;
         }
         let bytes = unsafe { std::slice::from_raw_parts(self.buffer.as_ptr().cast::<u8>(), size_of_val(self.buffer.as_slice())) };
-        hottest_zone(bytes.get(..used as usize)?)
+        let celsius = hottest_zone(bytes.get(..used as usize)?)?;
+        self.plausible.accept(celsius)
     }
 }
 
@@ -592,6 +621,18 @@ pub fn icon(kind: DeviceKind, n: i32) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_placeholder_zone_is_no_cpu_temperature() {
+        let mut p = super::Plausible::default();
+        assert_eq!(p.accept(17), None); // the fixed 290 K zone of some boards
+        assert_eq!(p.accept(55), Some(55));
+        assert_eq!(p.accept(56), Some(56));
+        let mut flat = super::Plausible::default();
+        assert!((0..super::FLAT_READS).all(|_| flat.accept(40) == Some(40)));
+        assert_eq!(flat.accept(40), None); // never moves: not a sensor
+        assert_eq!(flat.accept(41), Some(41)); // it moved after all
+    }
+
     use super::*;
 
     #[test]
