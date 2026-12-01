@@ -9877,6 +9877,21 @@ mod tests {
     }
 
     #[test]
+    fn monitor_choice_uses_stable_identity() {
+        let ids = [r"\\?\DISPLAY#AUO7EAD#4&123456#0&0#{monitor}".to_string(), r"\\?\DISPLAY#GSM5C7A#5&abcdef#0&0#{monitor}".to_string()];
+        assert_eq!(find_monitor(&ids, &ids[1]), Some(1));
+        // A MUX switch can change the instance part while the laptop panel keeps its model.
+        assert_eq!(find_monitor(&ids, r"\\?\DISPLAY#AUO7EAD#9&new-instance#0&0#{monitor}"), Some(0));
+        assert_eq!(find_monitor(&ids, r"\\?\DISPLAY#UNKNOWN#4&123456#0&0#{monitor}"), None);
+        assert_eq!(find_monitor(&ids, r"\\.\DISPLAY9"), None);
+
+        let fallback = [r"\\.\DISPLAY1".to_string(), r"\\.\DISPLAY2".to_string()];
+        assert_eq!(find_monitor(&fallback, r"\\.\DISPLAY2"), Some(1));
+        let twins = [ids[0].clone(), r"\\?\DISPLAY#AUO7EAD#8&another-panel#0&0#{monitor}".to_string()];
+        assert_eq!(find_monitor(&twins, r"\\?\DISPLAY#AUO7EAD#9&new-instance#0&0#{monitor}"), None);
+    }
+
+    #[test]
     fn a_hidden_taskbar_reaches_outside_its_monitor() {
         let r = |left, top, right, bottom| RECT { left, top, right, bottom };
         let screen = r(-1080, -441, 0, 1479);
