@@ -680,14 +680,16 @@ impl Dash {
         y + h + self.px(18.0)
     }
 
+    fn device_tooltip_target(&self, hit: Option<u32>) -> Option<u32> {
+        let id = hit?;
+        let i = id.checked_sub(ID_DEVICE)?;
+        let (s, _) = self.devices.get(i as usize)?;
+        (!s.connected && s.key != self.status.key).then_some(id)
+    }
+
     fn device_tooltip(&mut self, b: &mut Buffer, pad: i32, w: i32) {
-        let Some(m) = self.mouse else { return };
-        let Some(id) = self.hits.at(m.x, m.y) else { return };
-        let Some(i) = id.checked_sub(ID_DEVICE) else { return };
-        let Some((s, _)) = self.devices.get(i as usize) else { return };
-        if s.connected || s.key == self.status.key {
-            return;
-        }
+        let hit = self.mouse.and_then(|m| self.hits.at(m.x, m.y));
+        let Some(id) = self.device_tooltip_target(hit) else { return };
         let Some(chip) = self.hits.rect_of(id) else { return };
         let label = tr("Disconnected");
         let f = self.fonts.get(self.px(12.0), 400, Face::Text);
@@ -697,6 +699,23 @@ impl Dash {
         let t = self.theme;
         b.card(x as f32, y as f32, width as f32, height as f32, 4.0 * self.s, t.card_hover, t.stroke);
         b.text(&label, f, t.text, rect(x, y, width, height), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+
+    /// Updates the pointer and returns whether hover feedback requires repainting the base buffer.
+    fn update_pointer(&mut self, mouse: Option<POINT>) -> bool {
+        let previous_hover = self.hover;
+        let previous_mouse = self.mouse;
+        let hit = mouse.and_then(|m| self.hits.at(m.x, m.y));
+        self.hover = hit;
+        self.mouse = mouse;
+        let chart_entry_or_exit = (hit.is_none() && is_chart(previous_hover)) || (previous_hover.is_none() && is_chart(hit));
+        if hit != previous_hover && (mouse.is_none() || !chart_entry_or_exit) {
+            return true;
+        }
+        // A status update can move a chip under the stationary pointer. The tooltip is painted
+        // against the latest layout, so use that same layout for the previous pointer position.
+        let previous_hit = previous_mouse.and_then(|m| self.hits.at(m.x, m.y));
+        self.device_tooltip_target(previous_hit) != self.device_tooltip_target(hit)
     }
 
     fn header(&mut self, b: &mut Buffer, pad: i32, top: i32, w: i32) -> i32 {
@@ -1526,12 +1545,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                         let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
                         d.tracking = TrackMouseEvent(&mut tme).is_ok();
                     }
-                    let h = d.hits.at(x, y);
                     let was = d.hover;
-                    d.hover = h;
-                    d.mouse = Some(POINT { x, y });
-                    if h != was && (was.is_some_and(|i| !is_chart(Some(i))) || h.is_some_and(|i| !is_chart(Some(i))) || is_chart(was) && is_chart(h)) {
-                        // A button's hover tint changed: repaint everything (rare).
+                    let redraw = d.update_pointer(Some(POINT { x, y }));
+                    let h = d.hover;
+                    if redraw {
                         d.invalidate();
                     } else if is_chart(h) || is_chart(was) {
                         // Only the crosshair moved: base stays, the chart area is drawn again.
@@ -1545,8 +1562,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             0x02A3 /* WM_MOUSELEAVE */ => {
                 with(|d| {
                     d.tracking = false;
-                    d.mouse = None;
-                    if d.hover.take().is_some() {
+                    if d.update_pointer(None) {
                         d.invalidate();
                     }
                 });
@@ -1817,6 +1833,37 @@ fn shown_detail(detail: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tooltip_is_erased_when_the_pointer_leaves_a_chip_that_expanded_under_it() {
+        let (pad, width) = (28, 400);
+        let theme = Theme::dark();
+        for destination in [Some(POINT { x: width - pad, y: 0 }), None] {
+            let selected = DeviceStatus { key: "selected".into(), name: "Selected mouse".into(), connected: true, ..Default::default() };
+            let other = DeviceStatus { key: "other".into(), name: "Other mouse".into(), connected: true, ..Default::default() };
+            let mut d = Dash::new(HWND::default(), selected, String::new(), theme, 1.0, 0);
+            d.devices.push((other, String::new()));
+            let mut b = Buffer::new(width, 140).unwrap();
+            d.device_bar(&mut b, pad, width);
+            let connected = d.hits.rect_of(ID_DEVICE + 1).unwrap();
+            let stationary_pointer = POINT { x: connected.right + 4, y: connected.top + 17 };
+            assert!(!d.update_pointer(Some(stationary_pointer)));
+            assert_eq!(d.hover, None);
+
+            d.devices[1].0.connected = false;
+            d.hits.clear();
+            b.clear(theme.bg);
+            d.device_bar(&mut b, pad, width);
+            let without_tooltip = b.px().to_vec();
+            d.device_tooltip(&mut b, pad, width);
+            assert!(&*b.px() != without_tooltip.as_slice(), "the chip expanded under the stationary pointer");
+
+            assert!(d.update_pointer(destination), "leaving the chip must repaint even when the cached hover was empty");
+            b.px().copy_from_slice(&without_tooltip);
+            d.device_tooltip(&mut b, pad, width);
+            assert!(&*b.px() == without_tooltip.as_slice(), "the tooltip is gone after repainting");
+        }
+    }
 
     #[test]
     fn disconnected_chips_reserve_marker_space_and_still_fit_the_device_bar() {
