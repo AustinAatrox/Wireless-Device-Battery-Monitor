@@ -457,6 +457,7 @@ If the slots are hidden, separated, or too narrow for the strip, BatteryHub uses
 | Razer Barracuda X (`054E`, 2021) | `1532:054E`, `1532:0536` (as read by the original C++ BatteryHub 1.1.1; not tried on hardware here) |
 | SONiX keyboards, more receivers | `342D:E479` / `342D:E489` / `342D:E485` / `342D:E4BC` / `342D:E4C2` / `342D:E407` / `342D:E51A` / `342D:E487` / `342D:E537` / `342D:E49F` / `342D:E4C5` / `342D:E471` / `342D:EA80`, `388D:0003`, `0DB0:0CA0` / `0DB0:8A8F`, `36B0:30BD` / `36B0:3122` / `36B0:3035` / `36B0:3005` / `36B0:2003`, `19F5:3245` / `19F5:32F5`, `362D:D028` / `362D:D030` / `362D:D101` / `362D:D107`, `373B:111F` / `373B:1053` / `373B:1151` / `373B:1193` / `373B:11FF`, `55D4:0664`, `FFFE:003D` / `FFFE:0047`, `6D66:8888` / `6D66:8572` (as read by the original C++ BatteryHub 1.1.1; not tried on hardware here) |
 | ASUS ROG Azoth, Azoth 96 HE, Delta II, Cetra Open Wireless | `0B05:1A85` / `0B05:1A83`, `0B05:1AD0`, `0B05:1AFA`, `0B05:1CAC` (as read by the original C++ BatteryHub 1.1.1; not tried on hardware here) |
+| Logitech G325 LIGHTSPEED | Receiver `046D:0B21`: level and charging (protocol from [HeadsetControl #581](https://github.com/Sapd/HeadsetControl/issues/581), as read by [HaloBattery](https://github.com/HeyOkay/HaloBattery), MIT, confirmed on one there); not tried on hardware here |
 | Pulsar PRO Dongle, ZYWOO The Chosen X | `3710:5405`, `3710:7401` (as read by the original C++ BatteryHub 1.1.1; not tried on hardware here) |
 | MCHOSE K87 V3 | `3837:1015` (as read by the original C++ BatteryHub 1.1.1; not tried on hardware here) |
 | VGN V98 Pro V3, V87 V2, N75 V2, V108 | `258A:024F` / `258A:027F` / `258A:027B`, `391D:2A01` / `391D:2A02` (as read by the original C++ BatteryHub 1.1.1; not tried on hardware here) |
@@ -562,7 +563,6 @@ Devices that were requested but cannot be supported for now, and why. Most of th
 | AJAZZ NJ07 (Bluetooth LE) | — | Windows reads no battery level from it over Bluetooth; its 2.4 GHz dongle has not been reported yet | [#69](../../issues/69) |
 | MCHOSE G11 headset | `3554:FD01` | No documented battery query for its dongle; commands are not guessed | [#213](../../issues/213) |
 | Bloody R72 Pro | — | No documented protocol; the documented Bloody protocol is for other models | [#211](../../issues/211) |
-| Logitech G325 LIGHTSPEED headset | `046D:0B21` | No documented battery read for this model (the PRO X 2 protocol is not confirmed on it); commands are not guessed. Over Bluetooth it works when Windows shows the level. | [#206](../../issues/206) |
 | HyperX Pulsefire Haste 2 S | `03F0:0BB8` | No documented battery protocol for this mouse | [#201](../../issues/201) |
 | K68 keyboard (Ziyoulang) | `1EA7:0002` | No documented protocol | [#196](../../issues/196) |
 | Royal Kludge S98-ES | `258A:0150` | No documented protocol for this receiver. Over Bluetooth it works when Windows shows the level. | [#195](../../issues/195), [#433](../../issues/433), [#461](../../issues/461) |
