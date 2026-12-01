@@ -1,4 +1,4 @@
-# BatteryHub v2.3 (Rust)
+# BatteryHub v2.3.1 (Rust)
 
 An ultra-lightweight Rust implementation of BatteryHub for Windows, a recode of [krisgfx9/Wireless-Device-Battery-Monitor](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor). All credit for the original idea, look and device protocols goes to the original project.
 
@@ -6,10 +6,20 @@ An ultra-lightweight Rust implementation of BatteryHub for Windows, a recode of 
 
 | File | |
 |---|---|
-| `BatteryHub-Taskbar-Setup-v2.3.exe` | Setup: Install / Update / Uninstall |
+| `BatteryHub-Taskbar-Setup-v2.3.1.exe` | Setup: Install / Update / Uninstall |
 | `SHA256SUMS.txt` | Checksum |
 
 Already installed? Use *Check for updates...* in the right-click menu (v1.1 and later), or run the new setup and click **Update**. Your settings and autostart choice are kept.
+
+## New in v2.3.1
+
+### Fixed
+
+- **CPU temperature** showed a constant 17 °C on boards that expose a single fixed thermal zone. A zone below 25 °C, or one that never changes for 10 minutes, is no longer taken for the processor, so the CPU temperature simply does not show there (many desktops give Windows no processor temperature).
+
+### Added
+
+- **Ring style and temperatures:** switching a temperature on no longer takes the processor's ring away. The load keeps its ring and the temperature gets a ring of its own, filled from 0 to 100 °C (red from 80 °C), with the reading beside it.
 
 ## New in v2.3
 
