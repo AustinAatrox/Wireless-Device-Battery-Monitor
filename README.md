@@ -641,7 +641,7 @@ Devices that were requested but cannot be supported for now, and why. Most of th
 | "2.4G Wireless Receiver" mouse | `3554:F548` | Not among the documented CompX ids; commands are not guessed | [#509](../../issues/509) |
 | EWEADN Z7 | `3554:F515` | Not among the documented CompX ids; commands are not guessed | [#548](../../issues/548) |
 | AULA F75Max | `0C45:800A` | No documented protocol for this SONiX id; commands are not guessed | [#416](../../issues/416) |
-| ATK / NK mice on the 8K NANO dongles | `373B:11DC`, `373B:111B`, `373B:111A` | Not among the documented CompX ids (`373B:11FE` is supported); commands are not guessed | [#417](../../issues/417), [#466](../../issues/466), [#470](../../issues/470) |
+| ATK / NK mice on the 8K NANO dongles | `373B:11DC`, `373B:111A` | Not among the documented CompX ids (`373B:11FE` is supported); commands are not guessed | [#417](../../issues/417), [#466](../../issues/466), [#470](../../issues/470) |
 | MAD68 HE V2 | `373B:1125` | No documented battery protocol; commands are not guessed | [#469](../../issues/469) |
 | Redragon ARROW PRO H858 headset | — | No device id or documented battery protocol yet | [#426](../../issues/426) |
 | TMKB-M1 | `32C2:0025` | No documented battery protocol; commands are not guessed | [#431](../../issues/431) |
