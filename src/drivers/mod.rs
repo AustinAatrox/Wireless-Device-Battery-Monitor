@@ -13,6 +13,7 @@ pub mod astro;
 pub mod astro_a50_gen4;
 pub mod asus_mouse;
 pub mod atk;
+pub mod atk_hub;
 pub mod atk_mercury;
 pub mod atk_n9v2;
 pub mod atk_serial;
