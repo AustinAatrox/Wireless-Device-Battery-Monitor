@@ -480,6 +480,7 @@ pub fn poll_hardware(ids: &[(u16, u16)]) -> Vec<DeviceStatus> {
     }
     drivers::razer_blackshark_ps::poll_quick(&mut ctx); // cached; gate the audio before any mode switch
     drivers::sony_pulse3d::poll_quick(&mut ctx); // push-only; drains queued status reports
+    drivers::hyperx_flight2::poll(&mut ctx); // push-only; shows what its listener heard
     drivers::steam::poll_quick(&mut ctx); // short listen only; the full read waits for 0x43
     drivers::steelseries::poll(&mut ctx);
     drivers::logitech_g321::poll(&mut ctx);
@@ -728,6 +729,7 @@ fn poll_with(colls: Vec<HidColl>) -> Vec<DeviceStatus> {
     drivers::razer_blackshark_ps::poll(&mut ctx);
     drivers::kraken_v4::poll(&mut ctx);
     drivers::sony_pulse3d::poll(&mut ctx);
+    drivers::hyperx_flight2::poll(&mut ctx);
     drivers::steelseries::poll(&mut ctx);
     drivers::logitech_g321::poll(&mut ctx);
     drivers::logitech_g325::poll(&mut ctx);
