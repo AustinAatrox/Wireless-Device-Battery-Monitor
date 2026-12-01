@@ -365,6 +365,7 @@ If the slots are hidden, separated, or too narrow for the strip, BatteryHub uses
 | HyperX Cloud II Core Wireless, Cloud III Wireless | Over their 2.4 GHz dongles: Cloud II Core `03F0:0995` (second id `03F0:0795`), Cloud III Wireless `03F0:05B7` / `03F0:0C9D` (protocol from [HaloBattery](https://github.com/HeyOkay/HaloBattery) and [HyperHeadset](https://github.com/LennardKittner/HyperHeadset), both MIT) |
 | HyperX Cloud II Wireless | Over its 2.4 GHz dongle: Kingston `0951:1718`, HP `03F0:0696` / `03F0:018B` (protocols from [HeadsetControl](https://github.com/Sapd/HeadsetControl), GPL-3.0) |
 | HyperX Cloud Flight 2 | Dongle `03F0:0AC1`: only listened to (it takes no request), level and charging from what the headset sends, as measured by [vigil-watt](https://github.com/evren-oct/vigil-watt); `?` until the first level change or reconnect; not tried on hardware here |
+| MAONO DGM20W | Receiver `352F:041A`: the level, with the PD200W's read; checked on one by its owner ([#592](../../issues/592)) |
 | HyperX Pulsefire Saga Pro, Haste 2 Wireless | Mice over their 2.4 GHz dongles: Saga Pro `03F0:06BF` (tested on hardware), Haste 2 Wireless `03F0:0D97` / `03F0:0F98` (untested here); level, charging and voltage (NGENUITY's universal protocol, from [ngenuity-linux-cli](https://github.com/PMarinov1994/ngenuity-linux-cli) and [HaloBattery](https://github.com/HeyOkay/HaloBattery), both MIT) |
 | HyperX Cloud Alpha 2 Wireless | Base station `03F0:08BE`: level, charging and voltage (protocol from [HeadsetControl](https://github.com/Sapd/HeadsetControl), GPL-3.0, as the earlier C++ BatteryHub read it; not tried on hardware here) |
 | HyperX Pulsefire Haste 2 Core Wireless; more Cloud Flight dongles | `03F0:0AB5`; `03F0:0E90`, `0951:1749` (as the earlier C++ BatteryHub read them; not tried on hardware here) |
@@ -631,7 +632,6 @@ Devices that were requested but cannot be supported for now, and why. Most of th
 | Rapoo 2.4G keyboard | `24AE:2015` | No documented battery read; commands are not guessed | [#380](../../issues/380) |
 | "2.4G Wireless Receiver" mouse (Areson) | `25A7:FA11` | No documented battery read; commands are not guessed | [#381](../../issues/381) |
 | Crave Pro Wireless headset | `3299:2725` | No documented battery read; commands are not guessed | [#385](../../issues/385) |
-| Maono wireless microphone receiver | `352F:041A` | No documented battery read; its only vendor channel is undocumented | [#387](../../issues/387) |
 | Plasma 2.4 mouse | `3299:2724` | No documented battery read; commands are not guessed | [#391](../../issues/391) |
 | ASUS ROG Claymore II | `0B05:196B` | Its battery read is not confirmed on hardware; commands are not guessed | [#393](../../issues/393) |
 | GT808 gaming headset | `062D:3637` | Shows Windows only media keys; no battery channel | [#403](../../issues/403), [#488](../../issues/488) |
