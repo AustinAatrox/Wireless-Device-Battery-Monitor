@@ -443,3 +443,5 @@ Left and right with battery bars = Stânga și dreapta cu bare
 Two lines with battery bars = Două rânduri cu bare
 Colour by level (green, yellow, red) = Culoare după nivel (verde, galben, roșu)
 One percentage (the lower one) = Un singur procent (cel mai mic)
+DPI = DPI
+Modify DPI = Modify DPI

@@ -115,6 +115,24 @@ pub struct HidReceiver {
     pub only_receiver: bool,
 }
 
+/// The DPI stages a mouse keeps on board (Razer: five), and which one is in use. The stage's
+/// token is what the mouse identifies the stage by, so a stage can be switched by writing the
+/// table back with another token active.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DpiState {
+    /// Index into `stages` of the stage the mouse is on.
+    pub active: usize,
+    /// (stage token, DPI). DPI is the X value; the Y value is written the same.
+    pub stages: Vec<(u8, u16)>,
+}
+
+impl DpiState {
+    /// DPI of the active stage.
+    pub fn value(&self) -> Option<u16> {
+        self.stages.get(self.active).map(|s| s.1)
+    }
+}
+
 /// One battery-powered device, as seen during a single poll.
 #[derive(Clone, Debug)]
 pub struct DeviceStatus {
@@ -155,6 +173,8 @@ pub struct DeviceStatus {
     pub receiver: Option<HidReceiver>,
     /// Product identity for a gamepad read through Windows.Gaming.Input or XInput.
     pub xinput_product: Option<(u16, u16)>,
+    /// DPI stages read from the device (Razer mice), when it reports them.
+    pub dpi: Option<DpiState>,
 }
 
 impl Default for DeviceStatus {
@@ -181,6 +201,7 @@ impl Default for DeviceStatus {
             hw: None,
             receiver: None,
             xinput_product: None,
+            dpi: None,
         }
     }
 }

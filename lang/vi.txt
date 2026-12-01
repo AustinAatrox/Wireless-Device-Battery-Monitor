@@ -439,3 +439,5 @@ Left and right with battery bars = Trái và phải kèm thanh pin
 Two lines with battery bars = Hai dòng kèm thanh pin
 Colour by level (green, yellow, red) = Màu theo mức pin (xanh lá, vàng, đỏ)
 One percentage (the lower one) = Một phần trăm (mức thấp hơn)
+DPI = DPI
+Modify DPI = Modify DPI

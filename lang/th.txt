@@ -439,3 +439,5 @@ Left and right with battery bars = ซ้ายและขวาพร้อม
 Two lines with battery bars = สองบรรทัดพร้อมแถบแบตเตอรี่
 Colour by level (green, yellow, red) = สีตามระดับ (เขียว, เหลือง, แดง)
 One percentage (the lower one) = เปอร์เซ็นต์เดียว (ค่าที่ต่ำกว่า)
+DPI = DPI
+Modify DPI = Modify DPI

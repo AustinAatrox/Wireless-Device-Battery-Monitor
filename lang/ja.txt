@@ -439,3 +439,5 @@ Left and right with battery bars = 左右をバー付きで
 Two lines with battery bars = バー付きの 2 行表示
 Colour by level (green, yellow, red) = レベルに応じた色 (緑、黄、赤)
 One percentage (the lower one) = パーセント 1 つ (低い方)
+DPI = DPI
+Modify DPI = Modify DPI

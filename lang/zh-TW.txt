@@ -439,3 +439,5 @@ Left and right with battery bars = 左右分開並附電量條
 Two lines with battery bars = 附電量條的兩行
 Colour by level (green, yellow, red) = 依電量著色 (綠、黃、紅)
 One percentage (the lower one) = 單一百分比（較低值）
+DPI = DPI
+Modify DPI = Modify DPI

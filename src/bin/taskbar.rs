@@ -15,8 +15,8 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use batteryhub::alerts::{self, PlaybackError};
-use batteryhub::cardfx::{BlurScratch, CardBg, CardContent, Layer, compose_card};
-use batteryhub::device::Missing;
+use batteryhub::cardfx::{BlurScratch, CardBg, CardContent, DpiHit, Layer, compose_card};
+use batteryhub::device::{DpiState, Missing};
 use batteryhub::i18n::{n_, tr, trf};
 use batteryhub::settings;
 use batteryhub::stats::fmt_hours;
@@ -66,6 +66,8 @@ const WM_RESQUEEZE: u32 = WM_APP + 31;
 const WM_FOREGROUND: u32 = WM_APP + 20;
 /// A background write of the history finished (wparam: 1 = written).
 const WM_HISTORY_SAVED: u32 = WM_APP + 9;
+/// A background DPI write (switch a stage, or change its value) finished.
+const WM_DPI_DONE: u32 = WM_APP + 33;
 // Not exported by the windows crate's WindowsAndMessaging module.
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_POLL: usize = 1;
@@ -383,12 +385,14 @@ const HEIGHT_MAX: i32 = 40;
 const HEIGHT_OFFSETS: [i32; 7] = [-15, -10, -5, 0, 5, 10, 15];
 /// "Language": Windows' language, create a new one, open the folder, or ID_LANG_FIRST + i.
 const ID_LANG_AUTO: usize = 120;
+/// The "Modify DPI" item of a DPI chip's right-click menu.
+const ID_DPI_EDIT: usize = 119;
 const ID_LANG_NEW: usize = 121;
 const ID_LANG_FOLDER: usize = 122;
 const ID_LANG_FIRST: usize = 130;
 const ID_LANG_LAST: usize = 199;
 const _: () = assert!(
-    ID_POSITION_RIGHT < ID_HEIGHT_FIRST && ID_HEIGHT_DOWN < ID_LANG_AUTO && ID_HEIGHT_CUSTOM < ID_LANG_AUTO && ID_LANG_LAST < settings::MENU_BASE,
+    ID_POSITION_RIGHT < ID_HEIGHT_FIRST && ID_HEIGHT_DOWN < ID_DPI_EDIT && ID_DPI_EDIT < ID_LANG_AUTO && ID_HEIGHT_CUSTOM < ID_LANG_AUTO && ID_LANG_LAST < settings::MENU_BASE,
     "menu ids overlap"
 );
 
@@ -587,6 +591,12 @@ struct App {
     card_scrub: Option<(String, u64)>,
     /// Top and bottom of the card's chart (card pixels), to map the mouse to a time.
     card_chart_y: (i32, i32),
+    /// DPI chips of the card being rendered (taken into its CardContent), and the chip under the
+    /// mouse (drawn highlighted).
+    render_dpi_hits: Vec<DpiHit>,
+    card_dpi_hover: Option<usize>,
+    /// The chip menu or the in-place DPI editor is open: the card must not fade out then.
+    card_menu: bool,
     /// Since when the mouse is on neither the strip nor the card: the card closes shortly after,
     /// so the mouse can move from the strip onto it.
     card_away: Option<Instant>,
@@ -4939,7 +4949,7 @@ impl App {
         let h = self.history.points(&d.key);
         let last = self.history.latest(&d.key).map(|p| (p.t, p.level, p.flags));
         let text = format!(
-            "{:?}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{:?}|{}|{:?}|{:?}|{:?}|{:?}",
+            "{:?}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{:?}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
             card_opts(&d.key),
             d.key,
             d.name,
@@ -4958,7 +4968,9 @@ impl App {
             d.buds,
             d.dock_percent,
             // The buds' own charts.
-            ["#L", "#R"].map(|side| self.history.latest(&format!("{}{side}", d.key)).map(|p| (p.t, p.level, p.flags)))
+            ["#L", "#R"].map(|side| self.history.latest(&format!("{}{side}", d.key)).map(|p| (p.t, p.level, p.flags))),
+            d.dpi,
+            self.card_dpi_hover
         );
         let reading = if d.is_system() { self.sensor_seq } else { 0 };
         batteryhub::util::fnv1a(&format!("{text}|{reading}|{age:?}")) as u64
@@ -4978,7 +4990,15 @@ impl App {
         let (w, h, px) = self.render_card(d, now, age);
         prof::add(&prof::RENDERS, 1);
         prof::add(&prof::RENDER_US, t0.elapsed().as_micros() as u64);
-        let c = Rc::new(CardContent { sig, key: d.key.clone(), w, h, px, half: std::cell::OnceCell::new() });
+        let c = Rc::new(CardContent {
+            sig,
+            key: d.key.clone(),
+            w,
+            h,
+            px,
+            half: std::cell::OnceCell::new(),
+            dpi_hits: std::mem::take(&mut self.render_dpi_hits),
+        });
         self.card_cache.retain(|o| o.key != d.key);
         self.card_cache.insert(0, c.clone());
         self.card_cache.truncate(2);
@@ -5063,6 +5083,7 @@ impl App {
         }
         let s = self.scale();
         let px = |v: f32| (v * s).round() as i32;
+        self.render_dpi_hits.clear();
         let light = self.light;
         let fg = if light { rgb(0, 0, 0) } else { rgb(255, 255, 255) };
         let dim = if light { rgb(96, 96, 96) } else { rgb(170, 170, 170) };
@@ -5198,10 +5219,45 @@ impl App {
         }
         let via = mask(&line, small_f, light);
         cv.draw(&via, pad, y, dim, 255);
+        // Whatever comes under the connection line starts below the text's real height, not
+        // at a fixed offset: the small font is taller than the old line pitch at some scales.
+        let mut below = y + via.h;
         // The spare battery in the headset's dock, when there is one.
         if let Some(dock) = d.dock_text() {
-            y += px(20.0);
-            cv.draw(&mask(&trf("Dock battery: {dock}", &[("dock", &dock)]), small_f, light), pad, y, dim, 255);
+            let t = mask(&trf("Dock battery: {dock}", &[("dock", &dock)]), small_f, light);
+            y = below + px(2.0);
+            cv.draw(&t, pad, y, dim, 255);
+            below = y + t.h;
+        }
+        // The DPI stages the mouse keeps on board: one chip per stage, the stage in use
+        // highlighted. A left click switches to that stage, a right click changes its DPI.
+        if let Some(dpi) = d.dpi.as_ref().filter(|dpi| d.connected && !d.asleep && !dpi.stages.is_empty()) {
+            let chip_h = px(26.0);
+            y = below + px(8.0);
+            let label = mask(&tr("DPI"), small_f, light);
+            cv.draw(&label, pad, y + (chip_h - label.h) / 2, dim, 255);
+            let first = pad + label.w + px(10.0);
+            let n = dpi.stages.len() as i32;
+            let gap = px(4.0);
+            let chip_w = ((w - pad - first - gap * (n - 1)) / n).clamp(px(30.0), px(56.0));
+            let mut x = first;
+            for (i, (_, v)) in dpi.stages.iter().enumerate() {
+                let active = i == dpi.active;
+                let hovered = !active && self.card_dpi_hover == Some(i);
+                let (bg, tx) = if active {
+                    (accent, if light { rgb(255, 255, 255) } else { rgb(24, 24, 24) })
+                } else if hovered {
+                    (if light { rgb(228, 228, 228) } else { rgb(64, 64, 64) }, fg)
+                } else {
+                    (track, fg)
+                };
+                cv.fill_rrect(x, y, x + chip_w, y + chip_h, px(5.0), bg, 255);
+                let t = mask(&v.to_string(), small_f, light);
+                cv.draw(&t, x + (chip_w - t.w) / 2, y + (chip_h - t.h) / 2, tx, 255);
+                self.render_dpi_hits.push(DpiHit { x0: x, x1: x + chip_w, y0: y, y1: y + chip_h, stage: i });
+                x += chip_w + gap;
+            }
+            y += chip_h + px(10.0);
         }
         if !show_chart {
             // No chart: the card ends under the connection line.
@@ -5210,7 +5266,9 @@ impl App {
             cv.px.truncate((w * h) as usize);
             return (w, h, cv.px);
         }
-        y += px(30.0);
+        // The chip row brings its own trailing gap, so the chart only needs the rest of the
+        // usual distance to sit as close under it as under any other line.
+        y += if self.render_dpi_hits.is_empty() { px(30.0) } else { px(6.0) };
 
         // The last 12 hours, now in the middle, and the next 12 hours as a forecast at the current
         // rate. Earbuds get one chart per bud, the left one over the right one. With the mouse on
@@ -5419,6 +5477,7 @@ impl App {
                 (x, y, (10.0 * self.scale()) as i32 * if y < rc.top { 1 } else { -1 })
             };
             let was_shown = self.card_anim.visible && self.card_anim.showing;
+            self.card_dpi_hover = None;
             let old_key = self.card_anim.content.as_ref().map(|c| c.key.clone());
             let same = was_shown && old_key.as_deref() == Some(d.key.as_str());
             let old = std::mem::take(&mut self.card_anim);
@@ -5555,8 +5614,13 @@ impl App {
     /// TIMER_AWAY: keeps the card while the mouse is on it, and closes it once the mouse has been
     /// on neither the card nor the strip for a moment.
     fn away_step(&mut self) {
-        // A clicked card in the default mode is not bound to the mouse at all.
-        if !closes_when_away(self.card_pinned.is_some(), self.card_dismiss) {
+        // A clicked card in the default mode is not bound to the mouse at all; a chip menu
+        // or the in-place DPI editor keeps it open as well, wherever the mouse is.
+        if !closes_when_away(self.card_pinned.is_some(), self.card_dismiss)
+            || self.card_menu
+            || batteryhub::dpi_inline::is_open()
+        {
+            self.card_away = None;
             return;
         }
         let mut pt = POINT::default();
@@ -5590,6 +5654,12 @@ impl App {
             }
         }
         let (cx, cy) = (pt.x - rc.left, pt.y - rc.top);
+        // Over a DPI chip: highlight it, and leave the chart's hour alone.
+        let slot = content.dpi_hits.iter().find(|h| cx >= h.x0 && cx <= h.x1 && cy >= h.y0 && cy <= h.y1).map(|h| h.stage);
+        self.set_card_dpi_hover(slot);
+        if slot.is_some() {
+            return;
+        }
         let pad = (16.0 * self.card_anim.scale).round() as i32;
         let (x0, x1) = (pad, content.w - pad);
         let (top, bottom) = self.card_chart_y;
@@ -5619,8 +5689,120 @@ impl App {
         }
     }
 
+    /// The DPI chip under the mouse changes: draws the card again with that chip highlighted.
+    fn set_card_dpi_hover(&mut self, hover: Option<usize>) {
+        if self.card_dpi_hover == hover {
+            return;
+        }
+        self.card_dpi_hover = hover;
+        let Some(key) = self.card_anim.content.as_ref().map(|c| c.key.clone()) else { return };
+        let Some(d) = self.devices.get(&key).map(|t| t.status.clone()) else { return };
+        let (content, _) = self.card_content(&d);
+        if self.card_anim.content.as_ref().is_some_and(|c| c.w == content.w && c.h == content.h) {
+            self.card_anim.content = Some(content);
+            if self.card_anim.at.is_none() {
+                self.card_frame(1.0);
+            }
+        }
+    }
+
+    /// The DPI chip under the mouse right now (for the hand cursor).
+    fn card_dpi_cursor(&self) -> bool {
+        let Some(content) = self.card_anim.content.clone() else { return false };
+        if !self.card_anim.showing || content.dpi_hits.is_empty() {
+            return false;
+        }
+        self.card_dpi_slot(&content).is_some()
+    }
+
+    /// The chip under the mouse: (stage, its DPI).
+    fn card_dpi_slot(&self, content: &CardContent) -> Option<(usize, u16)> {
+        let (mut pt, mut rc) = (POINT::default(), RECT::default());
+        unsafe {
+            if GetCursorPos(&mut pt).is_err() || GetWindowRect(self.card, &mut rc).is_err() {
+                return None;
+            }
+        }
+        let (cx, cy) = (pt.x - rc.left, pt.y - rc.top);
+        let stage = content.dpi_hits.iter().find(|h| cx >= h.x0 && cx <= h.x1 && cy >= h.y0 && cy <= h.y1)?.stage;
+        let dpi = self.devices.get(&content.key)?.status.dpi.as_ref()?;
+        let value = dpi.stages.get(stage)?.1;
+        Some((stage, value))
+    }
+
+    /// Left click on a DPI chip: the mouse switches to that stage.
+    fn card_click(&mut self) {
+        let Some(content) = self.card_anim.content.clone() else { return };
+        let Some((slot, _)) = self.card_dpi_slot(&content) else { return };
+        let Some(d) = self.devices.get(&content.key) else { return };
+        if d.status.dpi.as_ref().map(|s| s.active) == Some(slot) {
+            return;
+        }
+        let Some((vid, pid)) = d.status.hw else { return };
+        if batteryhub::drivers::razer::BUSY.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let key = content.key.clone();
+        let main = self.main;
+        batteryhub::window_results::spawn(main, WM_DPI_DONE, move || {
+            let dpi = batteryhub::drivers::razer::set_dpi_stage(vid, pid, slot);
+            batteryhub::drivers::razer::BUSY.store(false, std::sync::atomic::Ordering::Relaxed);
+            (key, dpi)
+        });
+    }
+
+    /// Right click on a DPI chip: its menu ("Modify DPI") opens at the cursor, and choosing it puts
+    /// the in-place editor onto that chip. Returns false when the click was not on a chip (the
+    /// window's own context menu opens then).
+    fn card_right_click(&mut self) -> bool {
+        let Some(content) = self.card_anim.content.clone() else { return false };
+        let Some((slot, value)) = self.card_dpi_slot(&content) else { return false };
+        let Some(d) = self.devices.get(&content.key) else { return false };
+        let Some((vid, pid)) = d.status.hw else { return false };
+        let Some(hit) = content.dpi_hits.iter().find(|h| h.stage == slot) else { return false };
+        let (mut pt, mut rc) = (POINT::default(), RECT::default());
+        unsafe {
+            if GetCursorPos(&mut pt).is_err() || GetWindowRect(self.card, &mut rc).is_err() {
+                return false;
+            }
+        }
+        let anchor = RECT { left: rc.left + hit.x0, top: rc.top + hit.y0, right: rc.left + hit.x1, bottom: rc.top + hit.y1 };
+        // The card must stay while the menu is open and while the editor has the keyboard.
+        self.card_menu = true;
+        let chosen = unsafe { show_dpi_menu(self.card) };
+        self.card_menu = false;
+        if !chosen {
+            return true;
+        }
+        batteryhub::dpi_inline::open(self.main, WM_DPI_DONE, vid, pid, slot, value, content.key.clone(), anchor);
+        true
+    }
+
+    /// A DPI write finished: the device shows the stages the mouse reports now.
+    fn on_dpi_done(&mut self, key: String, dpi: Option<DpiState>) {
+        let Some(t) = self.devices.get_mut(&key) else { return };
+        if let Some(dpi) = dpi {
+            t.status.dpi = Some(dpi);
+        }
+        if self.card_anim.content.as_ref().map(|c| c.key.as_str()) != Some(key.as_str()) {
+            return;
+        }
+        let Some(d) = self.devices.get(&key).map(|t| t.status.clone()) else { return };
+        let (content, _) = self.card_content(&d);
+        if self.card_anim.content.as_ref().is_some_and(|c| c.w == content.w && c.h == content.h) {
+            self.card_anim.content = Some(content);
+            if self.card_anim.at.is_none() {
+                self.card_frame(1.0);
+            }
+        }
+    }
+
     /// Fades the card out (then hides it).
     fn hide_card(&mut self) {
+        // The in-place DPI editor sits on the card: it stays until that one is done.
+        if batteryhub::dpi_inline::is_open() {
+            return;
+        }
         if self.card.0.is_null() || !self.card_anim.visible || !self.card_anim.showing {
             return;
         }
@@ -5628,6 +5810,7 @@ impl App {
         if self.card_anim.prev.take().is_some() {
             self.card_frame(1.0);
         }
+        self.card_dpi_hover = None;
         self.card_anim.showing = false;
         self.card_anim.at = Some(Instant::now());
         unsafe {
@@ -7757,6 +7940,19 @@ unsafe fn choose_icon(owner: HWND) -> Option<String> {
     (!path.is_empty()).then_some(path)
 }
 
+/// The right-click menu of one DPI chip: just "Modify DPI". True when it was chosen.
+unsafe fn show_dpi_menu(owner: HWND) -> bool {
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else { return false };
+        let _ = AppendMenuW(menu, MF_STRING, ID_DPI_EDIT, &windows::core::HSTRING::from(tr("Modify DPI")));
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, None, owner, None);
+        let _ = DestroyMenu(menu);
+        cmd.0 as usize == ID_DPI_EDIT
+    }
+}
+
 unsafe fn show_menu(from: Option<HWND>) {
     unsafe {
         // One menu at a time. While it is up, `MENU_OPEN` also keeps the widget from popping out
@@ -9267,9 +9463,26 @@ extern "system" fn card_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 with_app(|a| a.card_mouse());
                 LRESULT(0)
             }
-            WM_RBUTTONUP => {
-                show_menu(None);
+            WM_LBUTTONUP => {
+                // A click on the card ends an open in-place editor first (cancel), then a chip
+                // switches the mouse to its stage.
+                batteryhub::dpi_inline::close();
+                with_app(|a| a.card_click());
                 LRESULT(0)
+            }
+            WM_RBUTTONUP => {
+                // On a DPI chip: its "Modify DPI" menu; anywhere else the window's menu.
+                batteryhub::dpi_inline::close();
+                let chip = with_app(|a| a.card_right_click());
+                if !chip.unwrap_or(false) {
+                    show_menu(None);
+                }
+                LRESULT(0)
+            }
+            WM_SETCURSOR if (lp.0 & 0xFFFF) as u32 == HTCLIENT => {
+                let hand = with_app(|a| a.card_dpi_cursor()).unwrap_or(false);
+                SetCursor(LoadCursorW(None, if hand { IDC_HAND } else { IDC_ARROW }).ok());
+                LRESULT(1)
             }
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
             _ => DefWindowProcW(hwnd, msg, wp, lp),
@@ -9531,6 +9744,12 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 let Some(devices) = batteryhub::window_results::take(hwnd, msg, wp) else { return LRESULT(0) };
                 let ids = QUICK_IDS.with(|q| std::mem::take(&mut *q.borrow_mut()));
                 with_app(|a| a.on_quick_result(devices, &ids));
+                LRESULT(0)
+            }
+            WM_DPI_DONE => {
+                if let Some((key, dpi)) = batteryhub::window_results::take::<(String, Option<DpiState>)>(hwnd, msg, wp) {
+                    with_app(|a| a.on_dpi_done(key, dpi));
+                }
                 LRESULT(0)
             }
             WM_FOREGROUND => {
@@ -9885,6 +10104,10 @@ fn main() {
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             // Tab / Enter / Esc in the "Request support for a device" window.
             if batteryhub::report_window::pre_translate(&msg) {
+                continue;
+            }
+            // Enter saves / Esc closes the in-place DPI editor.
+            if batteryhub::dpi_inline::pre_translate(&msg) {
                 continue;
             }
             let _ = TranslateMessage(&msg);

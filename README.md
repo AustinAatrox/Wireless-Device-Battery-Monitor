@@ -126,6 +126,7 @@ Your warning levels, device names, options and battery history are kept either w
 - **Not enough room on the taskbar?** When the widget would cover task buttons, it hides on that taskbar (each monitor on its own); when no taskbar has room, the levels move to notification-area icons, said once in a notification, and the widget comes back as soon as there is room.
 - **Windows 11 style menu:** the right-click menu is drawn like Windows 11's own context menus, dark or light like the taskbar.
 - **Request support for a device** from the menu: pick a device that is not shown; the request is copied with what is needed to add it, and the device-requests forum on [Discord](https://discord.gg/ST5YWwcCxb) opens: make a new post for the device and paste it there.
+- **Razer mouse DPI** on the hover card: the on-board stages as chips, the one in use highlighted; a left click switches to a stage, a right click → *Modify DPI* edits its value (100–20000, stored on the mouse). Razer only; tried on a Viper Ultimate by its author. Shown when the mouse is awake.
 - **Tiny:** about 1–1.5 MB of RAM (Task Manager "Memory") and about 0.2 s of CPU time per minute.
 - **One copy only:** starting BatteryHub again while it runs does nothing.
 - **Left or right taskbar** (Windows 11): the widget becomes a column above the notification area, and the hover card opens beside the taskbar.
@@ -722,6 +723,7 @@ BatteryHub is not made by one person alone. Thank you to everyone who helped!
 - **[@LysniakAndrii](https://github.com/LysniakAndrii)**: HATOR Pulsar 3 PRO (#914).
 - **[@Demonica22](https://github.com/Demonica22)**: Keychron K10 HE ANSI, tested on hardware (#916).
 - **[@byAmios](https://github.com/byAmios)**: HECATE G5 Max fixes (#929).
+- **[@gyq180](https://github.com/gyq180)**: Razer DPI stages on the hover card, from their fork.
 - **[@highemissions](https://github.com/highemissions)**: the 8BitDo Ultimate 3C+ read, checked on the controller (#911).
 - **[@igoredm](https://github.com/igoredm)**: `batteryhub-json` (#908).
 - **feshuo** (Discord): the recordings behind AJAZZ AJ139P V3 MAX support.

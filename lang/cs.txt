@@ -439,3 +439,5 @@ Left and right with battery bars = Levé a pravé s ukazateli baterie
 Two lines with battery bars = Dva řádky s ukazateli baterie
 Colour by level (green, yellow, red) = Barva podle úrovně (zelená, žlutá, červená)
 One percentage (the lower one) = Jedno procento (to nižší)
+DPI = DPI
+Modify DPI = Modify DPI
