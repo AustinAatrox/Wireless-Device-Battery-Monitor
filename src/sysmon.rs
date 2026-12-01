@@ -5,7 +5,6 @@
 //!  * RAM: `GlobalMemoryStatusEx` (percentage, total and available bytes);
 //!  * GPU load: the engines' running times from the graphics kernel (D3DKMTQueryStatistics), the
 //!    figures Task Manager shows, for any maker's card.
-//!  * CPU temperature: Thermal Zone Information, through PerfLib V2;
 //!  * GPU temperature: NVML, from the NVIDIA driver.
 //!
 //! A background thread reads the sensors every INTERVAL_MS and posts them to the taskbar window,
@@ -13,7 +12,6 @@
 #![cfg(windows)]
 
 use std::ffi::{CString, c_char, c_void};
-use std::mem::offset_of;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -25,16 +23,12 @@ use windows::Wdk::Graphics::Direct3D::{
 };
 use windows::Win32::Devices::DeviceAndDriverInstallation::{CM_Get_DevNode_PropertyW, CR_SUCCESS, GUID_DEVCLASS_DISPLAY};
 use windows::Win32::Devices::Properties::{DEVPKEY_Device_Address, DEVPKEY_Device_BusNumber, DEVPKEY_Device_PowerData, DEVPROP_TYPE_BINARY, DEVPROPTYPE};
-use windows::Win32::Foundation::{ERROR_NOT_ENOUGH_MEMORY, ERROR_SUCCESS, FILETIME, HANDLE, HMODULE, HWND};
+use windows::Win32::Foundation::{FILETIME, HMODULE, HWND};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
-use windows::Win32::System::Performance::{
-    PERF_COUNTER_DATA, PERF_COUNTER_HEADER, PERF_COUNTER_IDENTIFIER, PERF_DATA_HEADER, PERF_INSTANCE_HEADER, PERF_MULTI_INSTANCES, PERF_MULTIPLE_INSTANCES,
-    PerfAddCounters, PerfCloseQueryHandle, PerfOpenQueryHandle, PerfQueryCounterData,
-};
 use windows::Win32::System::Power::{CM_POWER_DATA, PowerDeviceD0};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::GetSystemTimes;
-use windows::core::{GUID, Owned, PCWSTR, s, w};
+use windows::core::{Owned, s, w};
 
 use crate::device::{DeviceKind, DeviceStatus};
 use crate::drivers::sdi::DevSet;
@@ -50,12 +44,11 @@ pub const INTERVAL_MS: u64 = 2000;
 pub const LOG_LEN: usize = (5 * 60 * 1000 / INTERVAL_MS) as usize;
 /// From this temperature (°C) on, the reading is drawn in the warning colour.
 pub const HOT_C: i32 = 80;
-pub const CPU_TEMPERATURE_LABEL: &str = n_("CPU temperature");
 pub const GPU_TEMPERATURE_LABEL: &str = n_("GPU temperature");
 
 /// The window the readings go to and the message they arrive as (set once at start-up).
 static TARGET: Mutex<Option<(WindowTarget, u32)>> = Mutex::new(None);
-static ENABLED: Mutex<Sources> = Mutex::new(Sources { loads: false, cpu_temp: false, gpu_temp: false });
+static ENABLED: Mutex<Sources> = Mutex::new(Sources { loads: false, gpu_temp: false });
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// Remembers where the readings go. Call once at start-up.
@@ -74,7 +67,6 @@ pub struct Sensor {
 impl Sensor {
     pub fn default_name(&self) -> String {
         match (self.status.kind, self.status.temp) {
-            (DeviceKind::Cpu, Some(_)) => tr(CPU_TEMPERATURE_LABEL),
             (DeviceKind::Gpu, Some(_)) => tr(GPU_TEMPERATURE_LABEL),
             (kind, _) => kind.label_en().to_string(),
         }
@@ -84,13 +76,12 @@ impl Sensor {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Sources {
     pub loads: bool,
-    pub cpu_temp: bool,
     pub gpu_temp: bool,
 }
 
 impl Sources {
     pub fn any(self) -> bool {
-        self.loads || self.cpu_temp || self.gpu_temp
+        self.loads || self.gpu_temp
     }
 }
 
@@ -113,7 +104,6 @@ fn read_loop(target: WindowTarget, msg: u32) {
     // (busy, total) 100 ns ticks of the last read, for the load between two reads.
     let mut cpu_prev: Option<(u64, u64)> = None;
     let mut gpu = Gpu::default();
-    let mut cpu_temp = None;
     let mut gpu_temp = GpuTemperature::default();
     // The loads are counted between two reads. Prime them so the first result includes the loads.
     if enabled().loads {
@@ -159,12 +149,6 @@ fn read_loop(target: WindowTarget, msg: u32) {
             cpu_prev = None;
         }
 
-        if sources.cpu_temp {
-            let celsius = cpu_temp.get_or_insert_with(ThermalZones::open).as_mut().and_then(ThermalZones::sample);
-            items.extend(temperature_sensor(DeviceKind::Cpu, celsius));
-        } else {
-            cpu_temp = None;
-        }
         if track_gpu {
             items.extend(temperature_sensor(DeviceKind::Gpu, gpu_temp.sample(&active)));
         }
@@ -180,7 +164,6 @@ fn sensor(key: &str, kind: DeviceKind, percent: i32) -> DeviceStatus {
 /// The separate history key of each temperature source, including when the taskbar combines it with load.
 pub fn temperature_key(kind: DeviceKind) -> Option<&'static str> {
     match kind {
-        DeviceKind::Cpu => Some("sys:cpu-temp"),
         DeviceKind::Gpu => Some("sys:gpu-temp"),
         _ => None,
     }
@@ -337,121 +320,6 @@ fn engine_times(before: Option<&EngineTimes>) -> (EngineTimes, CardAddresses) {
         }
     }
     (out, cards)
-}
-
-// ---- Windows thermal zones ---------------------------------------------------------------------
-
-/// Thermal Zone Information, counter 0 (Temperature in whole kelvin), for every instance.
-const THERMAL_ZONES: GUID = GUID::from_u128(0x52bc5412_dac2_449c_8bc2_96443888fe6b);
-
-struct ThermalZones {
-    query: HANDLE,
-    buffer: Vec<u64>,
-    plausible: Plausible,
-}
-
-/// Below this (°C) a thermal zone is not a processor: some boards expose one fixed zone at 290 K
-/// (17 °C), which is what this showed as the CPU temperature.
-const COLDEST_CPU_C: i32 = 25;
-/// A zone that gives the same reading this many times in a row (10 minutes) is a placeholder.
-const FLAT_READS: u32 = 300;
-
-#[derive(Default)]
-struct Plausible {
-    last: Option<i32>,
-    same: u32,
-}
-
-impl Plausible {
-    /// The reading, or None while it is one no processor gives.
-    fn accept(&mut self, celsius: i32) -> Option<i32> {
-        if celsius < COLDEST_CPU_C {
-            return None;
-        }
-        if self.last == Some(celsius) {
-            self.same = self.same.saturating_add(1);
-        } else {
-            (self.last, self.same) = (Some(celsius), 0);
-        }
-        (self.same < FLAT_READS).then_some(celsius)
-    }
-}
-
-impl ThermalZones {
-    fn open() -> Option<Self> {
-        #[repr(C)]
-        struct Query {
-            id: PERF_COUNTER_IDENTIFIER,
-            instance: [u16; 4],
-        }
-        let mut spec = Query {
-            id: PERF_COUNTER_IDENTIFIER { CounterSetGuid: THERMAL_ZONES, Size: size_of::<Query>() as u32, InstanceId: u32::MAX, ..Default::default() },
-            instance: [b'*' as u16, 0, 0, 0],
-        };
-        let mut query = HANDLE::default();
-        if unsafe { PerfOpenQueryHandle(PCWSTR::null(), &mut query) } != ERROR_SUCCESS.0 {
-            return None;
-        }
-        let zones = Self { query, buffer: vec![0; 32], plausible: Plausible::default() };
-        let result = unsafe { PerfAddCounters(query, (&raw mut spec).cast(), size_of::<Query>() as u32) };
-        (result == ERROR_SUCCESS.0 && spec.id.Status == ERROR_SUCCESS.0).then_some(zones)
-    }
-
-    fn sample(&mut self) -> Option<i32> {
-        let mut used = 0;
-        let query = |buffer: &mut [u64], used: &mut u32| unsafe {
-            PerfQueryCounterData(self.query, Some(buffer.as_mut_ptr().cast()), size_of_val(buffer) as u32, used)
-        };
-        let mut result = query(&mut self.buffer, &mut used);
-        if result == ERROR_NOT_ENOUGH_MEMORY.0 {
-            self.buffer.resize((used as usize).div_ceil(size_of::<u64>()), 0);
-            result = query(&mut self.buffer, &mut used);
-        }
-        if result != ERROR_SUCCESS.0 {
-            return None;
-        }
-        let bytes = unsafe { std::slice::from_raw_parts(self.buffer.as_ptr().cast::<u8>(), size_of_val(self.buffer.as_slice())) };
-        let celsius = hottest_zone(bytes.get(..used as usize)?)?;
-        self.plausible.accept(celsius)
-    }
-}
-
-impl Drop for ThermalZones {
-    fn drop(&mut self) {
-        unsafe { PerfCloseQueryHandle(self.query) };
-    }
-}
-
-fn hottest_zone(data: &[u8]) -> Option<i32> {
-    let word = |bytes: &[u8], offset: usize| Some(u32::from_le_bytes(*bytes.get(offset..)?.first_chunk::<4>()?));
-    let counter = data.get(size_of::<PERF_DATA_HEADER>()..)?;
-    if word(counter, offset_of!(PERF_COUNTER_HEADER, dwStatus))? != ERROR_SUCCESS.0
-        || word(counter, offset_of!(PERF_COUNTER_HEADER, dwType))? != PERF_MULTIPLE_INSTANCES.0 as u32
-    {
-        return None;
-    }
-    let instances = counter.get(size_of::<PERF_COUNTER_HEADER>()..word(counter, offset_of!(PERF_COUNTER_HEADER, dwSize))? as usize)?;
-    let count = word(instances, offset_of!(PERF_MULTI_INSTANCES, dwInstances))?;
-    let mut readings = instances.get(size_of::<PERF_MULTI_INSTANCES>()..)?;
-    let mut hottest = None;
-    for _ in 0..count {
-        let instance_size = word(readings, offset_of!(PERF_INSTANCE_HEADER, Size))? as usize;
-        let value = readings.get(instance_size..)?;
-        let value_size = word(value, offset_of!(PERF_COUNTER_DATA, dwSize))? as usize;
-        let value = value.get(..value_size)?;
-        if word(value, offset_of!(PERF_COUNTER_DATA, dwDataSize))? == size_of::<u32>() as u32 {
-            let kelvin = word(value, size_of::<PERF_COUNTER_DATA>())?;
-            if kelvin != 0 {
-                hottest = hottest.max(Some(kelvin));
-            }
-        }
-        readings = readings.get(instance_size.checked_add(value_size)?..)?;
-    }
-    hottest.map(kelvin_to_celsius)
-}
-
-fn kelvin_to_celsius(kelvin: u32) -> i32 {
-    (f64::from(kelvin) - 273.15).round() as i32
 }
 
 // ---- NVIDIA driver -----------------------------------------------------------------------------
@@ -632,18 +500,6 @@ pub fn icon(kind: DeviceKind, thermometer: bool, n: i32) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn a_placeholder_zone_is_no_cpu_temperature() {
-        let mut p = super::Plausible::default();
-        assert_eq!(p.accept(17), None); // the fixed 290 K zone of some boards
-        assert_eq!(p.accept(55), Some(55));
-        assert_eq!(p.accept(56), Some(56));
-        let mut flat = super::Plausible::default();
-        assert!((0..super::FLAT_READS).all(|_| flat.accept(40) == Some(40)));
-        assert_eq!(flat.accept(40), None); // never moves: not a sensor
-        assert_eq!(flat.accept(41), Some(41)); // it moved after all
-    }
-
     use super::*;
 
     #[test]
@@ -651,9 +507,6 @@ mod tests {
         let (plain, thermometer) = (icon(DeviceKind::Cpu, false, 24), icon(DeviceKind::Cpu, true, 24));
         assert_ne!(plain, thermometer);
         assert!(thermometer.iter().filter(|&&a| a > 127).count() > 40);
-        for row in thermometer.chunks(24) {
-            eprintln!("{}", row.iter().map(|&a| if a > 127 { '#' } else if a > 40 { '+' } else { '.' }).collect::<String>());
-        }
     }
 
     #[test]
@@ -695,34 +548,8 @@ mod tests {
         assert!(icons[0] != icons[1] && icons[1] != icons[2] && icons[0] != icons[2]);
     }
 
-    /// One PERF_MULTIPLE_INSTANCES counter with 16-byte instance and value blocks.
-    fn thermal_zone_response(kelvins: &[u32]) -> Vec<u8> {
-        let instance_bytes = 32 * kelvins.len() as u32;
-        let mut response = vec![0; size_of::<PERF_DATA_HEADER>()];
-        let header = [0, PERF_MULTIPLE_INSTANCES.0 as u32, 24 + instance_bytes, 0, 8 + instance_bytes, kelvins.len() as u32];
-        response.extend(header.into_iter().flat_map(u32::to_le_bytes));
-        for (index, &kelvin) in kelvins.iter().enumerate() {
-            let instance = [16, index as u32, 0x005a, 0, 4, 16, kelvin, 0];
-            response.extend(instance.into_iter().flat_map(u32::to_le_bytes));
-        }
-        response
-    }
-
-    #[test]
-    fn thermal_zone_temperature_is_in_whole_kelvin() {
-        assert_eq!(kelvin_to_celsius(273), 0);
-        assert_eq!(kelvin_to_celsius(324), 51);
-        assert_eq!(kelvin_to_celsius(373), 100);
-        assert_eq!(kelvin_to_celsius(263), -10);
-        assert_eq!(hottest_zone(&thermal_zone_response(&[324, 0, 373])), Some(100));
-    }
-
     #[test]
     fn absent_temperature_does_not_create_a_sensor() {
-        assert_eq!(hottest_zone(&[]), None);
-        assert_eq!(hottest_zone(&thermal_zone_response(&[])), None);
-        assert_eq!(hottest_zone(&thermal_zone_response(&[0])), None);
-        assert!(temperature_sensor(DeviceKind::Cpu, None).is_none());
         assert!(temperature_sensor(DeviceKind::Gpu, None).is_none());
         let gpu = temperature_sensor(DeviceKind::Gpu, Some(51)).unwrap();
         assert_eq!(gpu.status.key, "sys:gpu-temp");

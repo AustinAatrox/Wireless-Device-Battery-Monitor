@@ -442,6 +442,5 @@ DPI = DPI
 Modify DPI = DPI পরিবর্তন করুন
 measured {age} = {age} পরিমাপ করা হয়েছে
 Average {level} · highest {max} = গড় {level} · সর্বোচ্চ {max}
-CPU temperature = CPU তাপমাত্রা
 GPU temperature = GPU তাপমাত্রা
 Temperature = তাপমাত্রা

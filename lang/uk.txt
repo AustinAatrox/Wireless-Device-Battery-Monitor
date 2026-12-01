@@ -136,7 +136,6 @@ Show as notification-area icons (Windows arranges them) = Показувати �
 Show connection icons = Показувати іконки підключення
 Show CPU, GPU and RAM = Показувати ЦП, ГП і ОЗП
 Temperature = Температура
-CPU temperature = Температура ЦП
 GPU temperature = Температура ГП
 Separate the connections again = Знову роз’єднати підключення
 Join "{a}" and "{b}" as one device?\n\nTheir battery history and settings are combined under "{b}". Both connections then show one device. They can be separated again from the device menu, which brings back their battery history from before the join. = Об’єднати «{a}» і «{b}» в один пристрій?\n\nІсторію акумулятора та налаштування буде об’єднано під «{b}». Обидва підключення показуватимуть один пристрій. Пізніше їх можна роз’єднати через меню пристрою — тоді повернеться історія акумулятора, записана до об’єднання.

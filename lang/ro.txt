@@ -341,7 +341,6 @@ GPU = GPU
 RAM = RAM
 Show CPU, GPU and RAM = Afișează CPU, GPU și RAM
 Temperature = Temperatură
-CPU temperature = Temperatura procesorului
 GPU temperature = Temperatura GPU
 Used: {size} = Utilizată: {size}
 Available: {size} = Disponibilă: {size}

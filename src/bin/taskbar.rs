@@ -20,7 +20,7 @@ use batteryhub::device::{DpiState, Missing, TemperatureUnit};
 use batteryhub::i18n::{n_, tr, trf};
 use batteryhub::settings;
 use batteryhub::stats::fmt_hours;
-use batteryhub::sysmon::{CPU_TEMPERATURE_LABEL, GPU_TEMPERATURE_LABEL, Sensor, Sources};
+use batteryhub::sysmon::{GPU_TEMPERATURE_LABEL, Sensor, Sources};
 use batteryhub::ui::{self, rgb, split};
 use batteryhub::{DeviceKind, DeviceStatus};
 use windows::Win32::Foundation::{COLORREF, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
@@ -318,7 +318,6 @@ const ID_VERSIONS: usize = 11;
 const ID_DASHBOARD: usize = 12;
 const ID_COMPACT: usize = 13;
 const ID_SYSTEM_STATS: usize = 14;
-const ID_CPU_TEMPERATURE: usize = 15;
 const ID_GPU_TEMPERATURE: usize = 16;
 const ID_TEMPERATURE_CELSIUS: usize = 17;
 const ID_TEMPERATURE_FAHRENHEIT: usize = 18;
@@ -852,22 +851,21 @@ struct Look {
 }
 
 /// The registry names of a look's switches.
-const LOOK_VALUES: [&str; 9] = [
-    "WidgetStyle", "CompactWidget", "WidgetBackground", "ConnectionIcons", "ChargingAnimation", "SystemStats", "LevelColors", "CpuTemperature", "GpuTemperature",
+const LOOK_VALUES: [&str; 8] = [
+    "WidgetStyle", "CompactWidget", "WidgetBackground", "ConnectionIcons", "ChargingAnimation", "SystemStats", "LevelColors", "GpuTemperature",
 ];
 
 impl Look {
-    fn switches(&self) -> [bool; 9] {
-        [self.ring, self.compact, self.background, self.badges, self.charge_anim, self.sources.loads, self.level_colors, self.sources.cpu_temp, self.sources.gpu_temp]
+    fn switches(&self) -> [bool; 8] {
+        [self.ring, self.compact, self.background, self.badges, self.charge_anim, self.sources.loads, self.level_colors, self.sources.gpu_temp]
     }
 
-    fn from_switches([ring, compact, background, badges, charge_anim, loads, level_colors, cpu_temp, gpu_temp]: [bool; 9], hidden: HashSet<String>) -> Look {
-        Look { ring, compact, background, badges, charge_anim, sources: Sources { loads, cpu_temp, gpu_temp }, level_colors, hidden }
+    fn from_switches([ring, compact, background, badges, charge_anim, loads, level_colors, gpu_temp]: [bool; 8], hidden: HashSet<String>) -> Look {
+        Look { ring, compact, background, badges, charge_anim, sources: Sources { loads, gpu_temp }, level_colors, hidden }
     }
 
     fn sensor_enabled(&self, status: &DeviceStatus) -> bool {
         match (status.kind, status.temp) {
-            (DeviceKind::Cpu, Some(_)) => self.sources.cpu_temp,
             (DeviceKind::Gpu, Some(_)) => self.sources.gpu_temp,
             _ => self.sources.loads,
         }
@@ -2368,7 +2366,6 @@ impl App {
             for &(bar, _) in self.mirrors.iter().chain(self.parked.iter()) {
                 let other = self.look_for_bar(bar).sources;
                 sources.loads |= other.loads;
-                sources.cpu_temp |= other.cpu_temp;
                 sources.gpu_temp |= other.gpu_temp;
             }
         }
@@ -7276,7 +7273,7 @@ impl App {
         settings::ORDER_LOCKED.store(self.lock_order, std::sync::atomic::Ordering::Relaxed);
         self.hide_empty = batteryhub::util::reg_get_dword(SETTINGS_KEY, "HideWhenEmpty").unwrap_or(0) != 0;
         let enabled = |name| batteryhub::util::reg_get_dword(SETTINGS_KEY, name).unwrap_or(0) != 0;
-        self.sensor_sources = Sources { loads: enabled("SystemStats"), cpu_temp: enabled("CpuTemperature"), gpu_temp: enabled("GpuTemperature") };
+        self.sensor_sources = Sources { loads: enabled("SystemStats"), gpu_temp: enabled("GpuTemperature") };
         self.temperature_unit = settings::temperature_unit(SETTINGS_KEY);
         self.offset_y = batteryhub::util::reg_get_dword(SETTINGS_KEY, "TaskbarOffsetY").unwrap_or(0) as i32;
         self.background = batteryhub::util::reg_get_dword(SETTINGS_KEY, "WidgetBackground").unwrap_or(0) != 0;
@@ -8220,10 +8217,7 @@ unsafe fn show_menu(from: Option<HWND>) {
                 icons.set(widget, ID_SYSTEM_STATS as u32, false, ui::glyph::CHIP);
                 if let Ok(sub) = CreatePopupMenu() {
                     ui::MenuIcons::check_or_icon(sub);
-                    for (id, label, on) in [
-                        (ID_CPU_TEMPERATURE, CPU_TEMPERATURE_LABEL, look.sources.cpu_temp),
-                        (ID_GPU_TEMPERATURE, GPU_TEMPERATURE_LABEL, look.sources.gpu_temp),
-                    ] {
+                    for (id, label, on) in [(ID_GPU_TEMPERATURE, GPU_TEMPERATURE_LABEL, look.sources.gpu_temp)] {
                         let _ = AppendMenuW(sub, MF_STRING | check(on), id, &windows::core::HSTRING::from(tr(label)));
                         icons.set(sub, id as u32, false, ui::glyph::CHIP);
                     }
@@ -8639,9 +8633,6 @@ unsafe fn show_menu(from: Option<HWND>) {
                 }
                 ID_SYSTEM_STATS => {
                     with_app(|a| a.set_look(target, None, |l| l.sources.loads = !l.sources.loads));
-                }
-                ID_CPU_TEMPERATURE => {
-                    with_app(|a| a.set_look(target, None, |l| l.sources.cpu_temp = !l.sources.cpu_temp));
                 }
                 ID_GPU_TEMPERATURE => {
                     with_app(|a| a.set_look(target, None, |l| l.sources.gpu_temp = !l.sources.gpu_temp));
@@ -10413,27 +10404,23 @@ mod tests {
     #[test]
     fn a_look_keeps_its_switches_in_order() {
         let look = Look { compact: true, sources: Sources { loads: true, ..Default::default() }, ..Default::default() };
-        assert_eq!(look.switches(), [false, true, false, false, false, true, false, false, false]);
+        assert_eq!(look.switches(), [false, true, false, false, false, true, false, false]);
         assert_eq!(Look::from_switches(look.switches(), HashSet::new()), look);
-        let look = Look { level_colors: true, sources: Sources { cpu_temp: true, ..Default::default() }, ..Default::default() };
-        assert_eq!(look.switches(), [false, false, false, false, false, false, true, true, false]);
+        let look = Look { level_colors: true, sources: Sources { gpu_temp: true, ..Default::default() }, ..Default::default() };
+        assert_eq!(look.switches(), [false, false, false, false, false, false, true, true]);
         assert_eq!(Look::from_switches(look.switches(), HashSet::new()), look);
     }
 
     #[test]
     fn temperature_switches_are_independent_of_loads_and_each_other() {
-        let cpu = DeviceStatus { kind: DeviceKind::Cpu, temp: Some(80), ..Default::default() };
         let gpu = DeviceStatus { kind: DeviceKind::Gpu, temp: Some(50), ..Default::default() };
         let load = DeviceStatus { kind: DeviceKind::Cpu, percent: 20, ..Default::default() };
         let mut look = Look::default();
-        assert!(!look.sensor_enabled(&cpu) && !look.sensor_enabled(&gpu) && !look.sensor_enabled(&load));
-        look.sources.cpu_temp = true;
-        assert!(look.sensor_enabled(&cpu) && !look.sensor_enabled(&gpu) && !look.sensor_enabled(&load));
-        look.sources.cpu_temp = false;
+        assert!(!look.sensor_enabled(&gpu) && !look.sensor_enabled(&load));
         look.sources.gpu_temp = true;
-        assert!(!look.sensor_enabled(&cpu) && look.sensor_enabled(&gpu) && !look.sensor_enabled(&load));
+        assert!(look.sensor_enabled(&gpu) && !look.sensor_enabled(&load));
         look.sources.loads = true;
-        assert!(!look.sensor_enabled(&cpu) && look.sensor_enabled(&gpu) && look.sensor_enabled(&load));
+        assert!(look.sensor_enabled(&gpu) && look.sensor_enabled(&load));
     }
 
     #[test]
@@ -10504,13 +10491,13 @@ mod tests {
     #[test]
     fn combined_card_keeps_both_plots_when_temperature_units_change() {
         let mut app = App::default();
-        app.sensor_log.insert("sys:cpu".into(), VecDeque::from([5, 12, 8]));
-        app.sensor_log.insert("sys:cpu-temp".into(), VecDeque::from([88, 95, 91]));
-        let cpu = DeviceStatus { key: "sys:cpu".into(), name: "CPU".into(), kind: DeviceKind::Cpu, percent: 8, temp: Some(91), ..Default::default() };
+        app.sensor_log.insert("sys:gpu".into(), VecDeque::from([5, 12, 8]));
+        app.sensor_log.insert("sys:gpu-temp".into(), VecDeque::from([88, 95, 91]));
+        let gpu = DeviceStatus { key: "sys:gpu".into(), name: "GPU".into(), kind: DeviceKind::Gpu, percent: 8, temp: Some(91), ..Default::default() };
         app.ensure_fonts();
-        let (width, height, celsius) = app.render_sensor_card(&cpu);
+        let (width, height, celsius) = app.render_sensor_card(&gpu);
         app.temperature_unit = TemperatureUnit::Fahrenheit;
-        let (w, h, fahrenheit) = app.render_sensor_card(&cpu);
+        let (w, h, fahrenheit) = app.render_sensor_card(&gpu);
         assert_eq!((width, height), (w, h));
         assert!(celsius != fahrenheit);
         let curve = |pixels: &[u32]| pixels.iter().enumerate().filter_map(|(i, &p)| (p == 0xff60cdff).then_some(i)).collect::<Vec<_>>();
@@ -10518,7 +10505,7 @@ mod tests {
         assert!(!celsius_curve.is_empty());
         assert!(celsius_curve.last().unwrap() - celsius_curve[0] > (width * 60) as usize);
         assert_eq!(celsius_curve, curve(&fahrenheit));
-        assert_eq!(app.sensor_log["sys:cpu-temp"], VecDeque::from([88, 95, 91]));
+        assert_eq!(app.sensor_log["sys:gpu-temp"], VecDeque::from([88, 95, 91]));
     }
 
     #[test]

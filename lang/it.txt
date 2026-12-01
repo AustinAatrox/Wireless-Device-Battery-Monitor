@@ -136,7 +136,6 @@ Show as notification-area icons (Windows arranges them) = Mostra come icone dell
 Show connection icons = Mostra le icone di connessione
 Show CPU, GPU and RAM = Mostra CPU, GPU e RAM
 Temperature = Temperatura
-CPU temperature = Temperatura CPU
 GPU temperature = Temperatura GPU
 Separate the connections again = Separa di nuovo le connessioni
 Join "{a}" and "{b}" as one device?\n\nTheir battery history and settings are combined under "{b}". Both connections then show one device. They can be separated again from the device menu, which brings back their battery history from before the join. = Unire "{a}" e "{b}" come un solo dispositivo?\n\nLa cronologia della batteria e le impostazioni vengono unite sotto "{b}". Le due connessioni mostreranno un solo dispositivo. Potrai separarle di nuovo dal menu del dispositivo, ripristinando la cronologia della batteria precedente all'unione.

@@ -136,7 +136,6 @@ Show as notification-area icons (Windows arranges them) = 顯示為通知區域�
 Show connection icons = 顯示連線圖示
 Show CPU, GPU and RAM = 顯示 CPU、GPU 和 RAM
 Temperature = 溫度
-CPU temperature = CPU 溫度
 GPU temperature = GPU 溫度
 Separate the connections again = 再次分離連線
 Join "{a}" and "{b}" as one device?\n\nTheir battery history and settings are combined under "{b}". Both connections then show one device. They can be separated again from the device menu, which brings back their battery history from before the join. = 要將「{a}」與「{b}」合併為一個裝置嗎？\n\n電池歷史記錄與設定將合併到「{b}」下。兩個連線接著會顯示為一個裝置。可從裝置功能表再次分離，分離後會還原合併前的電池歷史記錄。

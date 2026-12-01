@@ -136,7 +136,6 @@ Show as notification-area icons (Windows arranges them) = Tampilkan sebagai ikon
 Show connection icons = Tampilkan ikon koneksi
 Show CPU, GPU and RAM = Tampilkan CPU, GPU, dan RAM
 Temperature = Suhu
-CPU temperature = Suhu CPU
 GPU temperature = Suhu GPU
 Separate the connections again = Pisahkan kembali koneksi
 Join "{a}" and "{b}" as one device?\n\nTheir battery history and settings are combined under "{b}". Both connections then show one device. They can be separated again from the device menu, which brings back their battery history from before the join. = Gabungkan "{a}" dan "{b}" sebagai satu perangkat?\n\nRiwayat baterai dan pengaturannya digabung di bawah "{b}". Kedua koneksi lalu menampilkan satu perangkat. Anda dapat memisahkannya lagi dari menu perangkat, dan riwayat baterai sebelum penggabungan akan kembali.
