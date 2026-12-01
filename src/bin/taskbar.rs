@@ -1705,10 +1705,16 @@ fn compose_ring(base: &Mask, arc: &Mask, sprite: &batteryhub::custom_icon::Sprit
     px
 }
 
+/// The middle of a ring around a user's icon: the icon's cell places the ring, and nothing of it is
+/// painted, so the image's clear pixels stay clear (#967).
+fn ring_centre(w: i32, h: i32) -> Mask {
+    Mask { w, h, a: vec![0; (w * h).max(0) as usize] }
+}
+
 /// A user's icon inside the battery ring (#476), composed into one full-colour piece.
 fn custom_ring_piece(dev: Option<usize>, path: Option<&str>, d: i32, thick: f32, frac: f32, gap: f32, base_mul: f32, bolt_open: f32, base_color: COLORREF, arc_color: COLORREF, alpha: u32, gap_after: i32) -> Option<Piece> {
     let sprite = batteryhub::custom_icon::load(path?, (d / 2).max(1) as u32)?;
-    let center = Mask { w: sprite.w, h: sprite.h, a: vec![255; (sprite.w * sprite.h) as usize] };
+    let center = ring_centre(sprite.w, sprite.h);
     let (base, mut arc) = ring_masks_with(&center, d, thick, frac, gap, base_mul);
     if bolt_open > 0.0 {
         let bolt = ring_bolt_mask(&center, d, thick, gap, bolt_open);
@@ -10436,10 +10442,11 @@ mod tests {
         let p = rgba_piece(None, sprite.clone(), rgb(255, 255, 255), 120, 0);
         assert_eq!(p.m.a, [255, 0]); // the glow follows the image, not its square
         assert_eq!((p.color, p.alpha), (rgb(255, 255, 255), 120));
-        let icon = Mask { w: 2, h: 1, a: vec![255; 2] };
-        let (base, arc) = ring_masks_with(&icon, 28, 2.5, 1.0, 0.0, 1.0);
+        let (base, arc) = ring_masks_with(&ring_centre(2, 1), 28, 2.5, 1.0, 0.0, 1.0);
         let px = compose_ring(&base, &arc, &sprite, rgb(255, 255, 255), rgb(0, 255, 0));
         assert_eq!(px[14 * 28 + 25], 0xFF00_FF00); // the filled ring, fully opaque
+        // The 2 x 1 image sits at (13, 13): its clear pixel shows nothing behind it (#967).
+        assert_eq!((px[13 * 28 + 13], px[13 * 28 + 14]), (0xFFFF_0000, 0));
     }
 
     #[test]
