@@ -67,6 +67,7 @@ pub mod gate;
 pub mod gamesir_ble;
 pub mod gsky;
 pub mod gamesir;
+pub mod gamesir_sapjoy;
 pub mod glorious;
 pub mod generic;
 pub mod hyperx;
