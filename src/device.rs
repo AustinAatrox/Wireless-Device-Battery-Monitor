@@ -726,6 +726,7 @@ fn poll_with(colls: Vec<HidColl>) -> Vec<DeviceStatus> {
     }
     // Vendor drivers first, generic fallbacks last (same order as the original chain).
     drivers::razer_blackshark_ps::poll(&mut ctx);
+    drivers::kraken_v4::poll(&mut ctx);
     drivers::sony_pulse3d::poll(&mut ctx);
     drivers::steelseries::poll(&mut ctx);
     drivers::logitech_g321::poll(&mut ctx);
