@@ -436,7 +436,7 @@ struct Dash {
     overlay: Option<Buffer>,
     status: DeviceStatus,
     reported: String,
-    /// Every connected device (status, reported name), in strip order: the device bar.
+    /// Current and previously seen devices (status, reported name), in strip order.
     devices: Vec<(DeviceStatus, String)>,
     series: Vec<Point>,
     /// Earbuds: each bud's own history (empty otherwise).
@@ -466,6 +466,35 @@ fn with<R>(f: impl FnOnce(&mut Dash) -> R) -> Option<R> {
 }
 
 impl Dash {
+    fn new(hwnd: HWND, status: DeviceStatus, reported: String, theme: Theme, s: f32, tab: usize) -> Self {
+        Self {
+            hwnd,
+            theme,
+            s,
+            fonts: Fonts::default(),
+            base: None,
+            dirty: true,
+            overlay: None,
+            devices: vec![(status.clone(), reported.clone())],
+            status,
+            reported,
+            series: Vec::new(),
+            series_l: Vec::new(),
+            series_r: Vec::new(),
+            stats: Stats::default(),
+            tab,
+            range: 1,
+            underline: Tween::new(0.0),
+            underline_w: Tween::new(0.0),
+            reveal: Tween::new(0.0),
+            hits: Hits::default(),
+            hover: None,
+            tracking: false,
+            charts: Vec::new(),
+            mouse: None,
+        }
+    }
+
     fn px(&self, v: f32) -> i32 {
         (v * self.s).round() as i32
     }
@@ -573,11 +602,12 @@ impl Dash {
             1 => self.history_tab(&mut b, pad, y, w, h),
             _ => self.stats_tab(&mut b, pad, y, w, h),
         }
+        self.device_tooltip(&mut b, pad, w);
         self.base = Some(b);
         self.dirty = false;
     }
 
-    /// Every connected device as a chip (icon and the start of its name); the shown one is marked.
+    /// Every device as a chip, with separate styles for the selected and disconnected devices.
     /// Returns the y where the header starts.
     fn device_bar(&mut self, b: &mut Buffer, pad: i32, w: i32) -> i32 {
         let t = self.theme;
@@ -585,6 +615,7 @@ impl Dash {
         let f = self.fonts.get(self.px(13.0), 400, Face::Text);
         let fsel = self.fonts.get(self.px(13.0), 600, Face::Text);
         let gf = self.fonts.get(self.px(15.0), 400, Face::Icons);
+        let offline_color = if t.dark { crate::ui::rgb(230, 179, 101) } else { t.orange };
         let mut list = self.devices.clone();
         if !list.iter().any(|(s, _)| s.key == self.status.key) {
             list.push((self.status.clone(), self.reported.clone()));
@@ -593,8 +624,10 @@ impl Dash {
         let (mut x, mut y) = (pad, y);
         for (i, (s, _)) in list.iter().enumerate() {
             let sel = s.key == self.status.key;
+            let offline = !sel && !s.connected;
+            let marker_room = if offline { self.px(18.0) } else { 0 };
             let label = short_name(&s.name);
-            let cw = (b.measure(&label, fsel).cx + self.px(46.0)).min(w - 2 * pad);
+            let cw = (b.measure(&label, fsel).cx + self.px(46.0) + marker_room).min(w - 2 * pad);
             if x + cw > w - pad && x > pad {
                 x = pad;
                 y += h + self.px(8.0);
@@ -606,7 +639,14 @@ impl Dash {
             } else {
                 t.card
             };
-            b.card(x as f32, y as f32, cw as f32, h as f32, (h / 2) as f32, fill, if sel { gui::mix(t.stroke, t.accent, 0.6) } else { t.stroke });
+            let stroke = if sel {
+                gui::mix(t.stroke, t.accent, 0.6)
+            } else if offline {
+                gui::mix(t.stroke, offline_color, if t.dark { 0.41 } else { 0.6 })
+            } else {
+                t.stroke
+            };
+            b.card(x as f32, y as f32, cw as f32, h as f32, (h / 2) as f32, fill, stroke);
             let ic = if sel { t.accent } else { t.dim };
             let icon_r = rect(x + self.px(10.0), y, self.px(22.0), h);
             if s.kind == DeviceKind::Earbuds {
@@ -624,13 +664,39 @@ impl Dash {
             } else {
                 t.dim
             };
-            b.text(&label, if sel { fsel } else { f }, c, rect(x + self.px(34.0), y, cw - self.px(40.0), h), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            b.text(&label, if sel { fsel } else { f }, c, rect(x + self.px(34.0), y, cw - self.px(40.0) - marker_room, h), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            if offline {
+                let (cx, cy) = ((x + cw - self.px(14.0)) as f32, y as f32 + h as f32 / 2.0);
+                let r = 4.5 * self.s;
+                let d = r * std::f32::consts::FRAC_1_SQRT_2;
+                b.arc(cx, cy, r, self.s, 1.0, offline_color, 1.0);
+                b.line(cx - d, cy + d, cx + d, cy - d, self.s, offline_color, 1.0);
+            }
             if list.len() > 1 {
                 self.hits.add(rect(x, y, cw, h), ID_DEVICE + i as u32);
             }
             x += cw + self.px(8.0);
         }
         y + h + self.px(18.0)
+    }
+
+    fn device_tooltip(&mut self, b: &mut Buffer, pad: i32, w: i32) {
+        let Some(m) = self.mouse else { return };
+        let Some(id) = self.hits.at(m.x, m.y) else { return };
+        let Some(i) = id.checked_sub(ID_DEVICE) else { return };
+        let Some((s, _)) = self.devices.get(i as usize) else { return };
+        if s.connected || s.key == self.status.key {
+            return;
+        }
+        let Some(chip) = self.hits.rect_of(id) else { return };
+        let label = tr("Disconnected");
+        let f = self.fonts.get(self.px(12.0), 400, Face::Text);
+        let size = b.measure(&label, f);
+        let (width, height) = (size.cx + self.px(16.0), size.cy + self.px(8.0));
+        let (x, y) = (chip.left.min(w - pad - width), chip.bottom + self.px(4.0));
+        let t = self.theme;
+        b.card(x as f32, y as f32, width as f32, height as f32, 4.0 * self.s, t.card_hover, t.stroke);
+        b.text(&label, f, t.text, rect(x, y, width, height), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
 
     fn header(&mut self, b: &mut Buffer, pad: i32, top: i32, w: i32) -> i32 {
@@ -1721,32 +1787,7 @@ pub fn run_standalone(args: &[String]) {
         let theme = Theme::current();
         gui::style_frame(hwnd, &theme);
         let s = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
-        let mut d = Dash {
-            hwnd,
-            theme,
-            s,
-            fonts: Fonts::default(),
-            base: None,
-            dirty: true,
-            overlay: None,
-            devices: vec![(status.clone(), reported.clone())],
-            status,
-            reported,
-            series: Vec::new(),
-            series_l: Vec::new(),
-            series_r: Vec::new(),
-            stats: Stats::default(),
-            tab,
-            range: 1,
-            underline: Tween::new(0.0),
-            underline_w: Tween::new(0.0),
-            reveal: Tween::new(0.0),
-            hits: Hits::default(),
-            hover: None,
-            tracking: false,
-            charts: Vec::new(),
-            mouse: None,
-        };
+        let mut d = Dash::new(hwnd, status, reported, theme, s, tab);
         d.load_history();
         d.reveal.go(1.0, 550.0);
         DASH.with(|c| *c.borrow_mut() = Some(d));
@@ -1776,6 +1817,57 @@ fn shown_detail(detail: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disconnected_chips_reserve_marker_space_and_still_fit_the_device_bar() {
+        let status = |key: &str, connected, asleep| DeviceStatus {
+            key: key.into(),
+            name: "Mouse device".into(),
+            kind: DeviceKind::Mouse,
+            connected,
+            asleep,
+            ..Default::default()
+        };
+        for (theme, scale) in [(Theme::dark(), 1.0), (Theme::light(), 1.5)] {
+            let mut d = Dash::new(HWND::default(), status("selected", false, false), String::new(), theme, scale, 0);
+            d.devices.push((status("sleeping", true, true), String::new()));
+            d.devices.push((status("offline", false, false), String::new()));
+            let pad = d.px(28.0);
+            let width = d.px(280.0);
+            let mut b = Buffer::new(width, d.px(160.0)).unwrap();
+            let draw = |d: &mut Dash, b: &mut Buffer| {
+                d.hits.clear();
+                b.clear(theme.bg);
+                d.device_bar(b, pad, width);
+                [ID_DEVICE, ID_DEVICE + 1, ID_DEVICE + 2].map(|id| d.hits.rect_of(id).unwrap())
+            };
+            let [selected, sleeping, offline] = draw(&mut d, &mut b);
+            let chip_width = |r: RECT| r.right - r.left;
+            assert_eq!(chip_width(selected), chip_width(sleeping));
+            assert_eq!(chip_width(offline), chip_width(sleeping) + d.px(18.0));
+            assert_eq!(offline.left, pad);
+            assert!(offline.top > sleeping.top && offline.right <= width - pad);
+            let marker = POINT { x: offline.right - d.px(14.0), y: offline.top + d.px(17.0) };
+            assert_eq!(d.hits.at(marker.x, marker.y), Some(ID_DEVICE + 2));
+            let without_tooltip = b.px().to_vec();
+            d.mouse = Some(marker);
+            d.device_tooltip(&mut b, pad, width);
+            assert!(&*b.px() != without_tooltip.as_slice(), "hovering a disconnected chip shows its tooltip");
+
+            d.status = d.devices[2].0.clone();
+            let [previously_selected, _, now_selected] = draw(&mut d, &mut b);
+            assert_eq!(chip_width(previously_selected), chip_width(offline));
+            assert_eq!(chip_width(now_selected), chip_width(selected));
+            let without_tooltip = b.px().to_vec();
+            d.mouse = Some(POINT { x: now_selected.left + d.px(14.0), y: now_selected.top + d.px(17.0) });
+            d.device_tooltip(&mut b, pad, width);
+            assert!(&*b.px() == without_tooltip.as_slice(), "hovering the selected chip leaves the buffer unchanged");
+
+            d.devices[0].0.connected = true;
+            let [reconnected, _, _] = draw(&mut d, &mut b);
+            assert_eq!(chip_width(reconnected), chip_width(selected));
+        }
+    }
 
     #[test]
     fn device_information_fits_builtin_translations_at_narrow_widths() {
