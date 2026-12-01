@@ -5,6 +5,31 @@ use crate::drivers;
 use crate::hid::{self, HidColl};
 use crate::i18n::n_;
 
+/// Display unit. Sensor readings and their history are kept in Celsius.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TemperatureUnit {
+    #[default]
+    Celsius,
+    Fahrenheit,
+}
+
+impl TemperatureUnit {
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Self::Celsius => "°C",
+            Self::Fahrenheit => "°F",
+        }
+    }
+
+    pub fn display(self, celsius: f64) -> String {
+        let value = match self {
+            Self::Celsius => celsius,
+            Self::Fahrenheit => celsius * 9.0 / 5.0 + 32.0,
+        };
+        format!("{} {}", value.round() as i64, self.symbol())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum DeviceKind {
     #[default]
@@ -143,8 +168,8 @@ pub struct DeviceStatus {
     /// false: receiver present, device switched off.
     pub connected: bool,
     pub millivolts: i32,
-    /// The system sensors' temperature in °C; -1 when it is not measured.
-    pub temp: i32,
+    /// The temperature in °C for a temperature sensor.
+    pub temp: Option<i32>,
     /// Keep showing the last value this long if the device stops answering.
     pub grace_sec: u32,
     pub vid: u16,
@@ -175,7 +200,7 @@ impl Default for DeviceStatus {
             asleep: false,
             connected: true,
             millivolts: 0,
-            temp: -1,
+            temp: None,
             grace_sec: 0,
             vid: 0,
             hw: None,
@@ -238,9 +263,17 @@ impl DeviceStatus {
         matches!(self.kind, DeviceKind::Cpu | DeviceKind::Gpu | DeviceKind::Memory)
     }
 
-    /// Level text: "32%", a coarse level ("Low"), or "?".
+    /// Reading text in the default unit.
     pub fn level(&self) -> String {
-        if self.percent >= 0 {
+        self.level_in(TemperatureUnit::default())
+    }
+
+    /// Reading text, such as "32%", "32% 51 °C", "Low", or "?".
+    pub fn level_in(&self, units: TemperatureUnit) -> String {
+        if let Some(celsius) = self.temp {
+            let temperature = units.display(f64::from(celsius));
+            if self.percent >= 0 { format!("{}% {temperature}", self.percent) } else { temperature }
+        } else if self.percent >= 0 {
             format!("{}%", self.percent)
         } else if !self.level_text.is_empty() {
             self.level_text.clone()
