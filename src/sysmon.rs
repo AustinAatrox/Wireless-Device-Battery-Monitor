@@ -576,9 +576,20 @@ impl NvmlTemperature {
 
 /// Whether the point (0..1, 0..1) is ink in the icon of `kind`: a processor with its pins, a
 /// graphics card with its fan, a memory stick with its chips.
-fn ink(kind: DeviceKind, x: f32, y: f32, line: f32) -> bool {
+fn ink(kind: DeviceKind, thermometer: bool, x: f32, y: f32, line: f32) -> bool {
     let inside = |x0: f32, y0: f32, x1: f32, y1: f32| x >= x0 && x < x1 && y >= y0 && y < y1;
     let frame = |x0: f32, y0: f32, x1: f32, y1: f32| inside(x0, y0, x1, y1) && !inside(x0 + line, y0 + line, x1 - line, y1 - line);
+    if thermometer {
+        // A thermometer: a tube with its mercury, a filled bulb and two scale marks. Every
+        // temperature wears it, so it is not taken for the load of the same part.
+        let d = ((x - 0.4).powi(2) + (y - 0.77).powi(2)).sqrt();
+        return d < 0.21
+            || frame(0.25, 0.04, 0.55, 0.62)
+            || inside(0.4 - line / 2.0, 0.34, 0.4 + line / 2.0, 0.62)
+            || inside(0.66, 0.14, 0.9, 0.14 + line)
+            || inside(0.66, 0.3, 0.82, 0.3 + line)
+            || inside(0.66, 0.46, 0.9, 0.46 + line);
+    }
     match kind {
         DeviceKind::Cpu => {
             let pin = [0.32, 0.5, 0.68].iter().any(|&p: &f32| {
@@ -600,7 +611,7 @@ fn ink(kind: DeviceKind, x: f32, y: f32, line: f32) -> bool {
 }
 
 /// The drawn icon of a sensor, `n` x `n` coverage values.
-pub fn icon(kind: DeviceKind, n: i32) -> Vec<u8> {
+pub fn icon(kind: DeviceKind, thermometer: bool, n: i32) -> Vec<u8> {
     const SUB: i32 = 4;
     let line = (1.25 / n as f32).max(0.075);
     let mut out = Vec::with_capacity((n * n) as usize);
@@ -610,7 +621,7 @@ pub fn icon(kind: DeviceKind, n: i32) -> Vec<u8> {
             for sy in 0..SUB {
                 for sx in 0..SUB {
                     let at = |p: i32, s: i32| (p as f32 + (s as f32 + 0.5) / SUB as f32) / n as f32;
-                    hit += ink(kind, at(px, sx), at(py, sy), line) as i32;
+                    hit += ink(kind, thermometer, at(px, sx), at(py, sy), line) as i32;
                 }
             }
             out.push((hit * 255 / (SUB * SUB)) as u8);
@@ -634,6 +645,16 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_temperature_has_a_thermometer_for_an_icon() {
+        let (plain, thermometer) = (icon(DeviceKind::Cpu, false, 24), icon(DeviceKind::Cpu, true, 24));
+        assert_ne!(plain, thermometer);
+        assert!(thermometer.iter().filter(|&&a| a > 127).count() > 40);
+        for row in thermometer.chunks(24) {
+            eprintln!("{}", row.iter().map(|&a| if a > 127 { '#' } else if a > 40 { '+' } else { '.' }).collect::<String>());
+        }
+    }
 
     #[test]
     fn busiest_engine() {
@@ -665,7 +686,7 @@ mod tests {
 
     #[test]
     fn every_sensor_has_its_own_icon() {
-        let icons = [DeviceKind::Cpu, DeviceKind::Gpu, DeviceKind::Memory].map(|k| icon(k, 16));
+        let icons = [DeviceKind::Cpu, DeviceKind::Gpu, DeviceKind::Memory].map(|k| icon(k, false, 16));
         for i in &icons {
             assert_eq!(i.len(), 256);
             let inked = i.iter().filter(|&&a| a > 100).count();

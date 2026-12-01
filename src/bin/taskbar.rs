@@ -1776,7 +1776,9 @@ fn device_icon(d: &DeviceStatus, font: HFONT, light: bool) -> Mask {
     if d.is_system() {
         let n = mask(&DeviceKind::Mouse.glyph().to_string(), font, light).h.max(8);
         // No font handle is 0: the key cannot meet a text's.
-        return cached_mask((0, false, format!("{:?} {n}", d.kind)), || Mask { w: n, h: n, a: batteryhub::sysmon::icon(d.kind, n) });
+        // A temperature of its own (not the load row that carries one beside its percent).
+        let thermometer = d.temp.is_some() && d.percent < 0;
+        return cached_mask((0, false, format!("{:?} {thermometer} {n}", d.kind)), || Mask { w: n, h: n, a: batteryhub::sysmon::icon(d.kind, thermometer, n) });
     }
     if d.kind != DeviceKind::Earbuds {
         return mask(&d.kind.glyph().to_string(), font, light);
