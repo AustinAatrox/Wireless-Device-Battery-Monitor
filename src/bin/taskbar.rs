@@ -2724,7 +2724,8 @@ impl App {
         let fg = if light { rgb(0, 0, 0) } else { rgb(255, 255, 255) };
         let red = ui::low_color(light);
         let (icons, _, text, _, _) = self.strip_fonts(s);
-        let ring = self.ring;
+        // In ring style "apart" is a ring for each bud; the bar layouts look as they are named.
+        let ring = self.ring && style == BudsStyle::Apart;
         let font = if ring { self.ring_font(s) } else { icons };
         let full = device_icon(d, font, light);
         let sides = [("L", b.left, b.left_charging, low.0), ("R", b.right, b.right_charging, low.1)];
@@ -2752,6 +2753,12 @@ impl App {
                 out.push((base, x, -dpx / 2, if low { red } else { own }, 255));
                 out.push((arc, x, -dpx / 2, arc_color, 255));
                 x += dpx + px(3.0);
+                if self.ring_percent {
+                    let m = self.level_mask(&format!("{}/{name}", d.key), &format!("{level}%"), level, text, light);
+                    let w = m.w;
+                    out.push((m.clone(), x, -m.h / 2, level_tint(n, low, fg), 255));
+                    x += w + px(5.0);
+                }
             }
             return out;
         }
@@ -2936,7 +2943,9 @@ impl App {
             let is_sys = d.is_system();
             let show_bar = self.show_bar && !is_sys;
             // A level that is unknown is said with its "?", never by an empty bar or ring alone.
-            let show_pct = if self.ring { self.ring_percent } else { !self.percent_off || is_sys } || (d.percent < 0 && (self.ring || show_bar));
+            let show_pct = if self.ring { self.ring_percent } else { !self.percent_off || is_sys } || (d.percent < 0 && (self.ring || show_bar))
+                // "One percentage" is a layout about the number: shown in ring style too.
+                || lowest.is_some();
             let has_right = show_pct || show_bar;
             if self.ring && d.percent < 0 {
                 // Ring style without a level: faint ring alone reads as 0%, so "?" (or bar) follows.
@@ -11256,11 +11265,23 @@ mod tests {
                 let layers = app.buds_layers(&d, *style, (false, true), [None; 2], rgb(255, 255, 255), 1.0);
                 let p = Piece::block(Some(0), &layers, 255, 0);
                 assert!(p.whole && p.m.w > p.m.h && p.m.h <= 40, "{style:?} ring {ring}: {}x{}", p.m.w, p.m.h);
-                if ring {
+                if ring && *style == BudsStyle::Apart {
                     assert_eq!((p.m.w, p.m.h), (28 + 3 + 28, 28));
                 }
             }
         }
+        // Every layout of the menu looks its own in ring style too.
+        let mut app = App { ring: true, ..Default::default() };
+        let mut seen: Vec<Vec<u8>> = Vec::new();
+        for (style, _) in &BudsStyle::ALL[1..4] {
+            let layers = app.buds_layers(&d, *style, (false, true), [None; 2], rgb(255, 255, 255), 1.0);
+            let a = Piece::block(Some(0), &layers, 255, 0).m.a;
+            assert!(!seen.contains(&a), "{style:?}");
+            seen.push(a);
+        }
+        let bare = Piece::block(Some(0), &app.buds_layers(&d, BudsStyle::Apart, (false, true), [None; 2], rgb(255, 255, 255), 1.0), 255, 0).m.w;
+        app.ring_percent = true;
+        assert!(Piece::block(Some(0), &app.buds_layers(&d, BudsStyle::Apart, (false, true), [None; 2], rgb(255, 255, 255), 1.0), 255, 0).m.w > bare);
         let icon = buds_mask(32, true, true);
         let (l, r) = (half_mask(&icon, false), half_mask(&icon, true));
         assert!(l.w > 4 && l.w <= 16 && (l.w - r.w).abs() <= 1);
