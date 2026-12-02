@@ -59,8 +59,10 @@ const VT3SE: u16 = 0x189F;
 /// (mouse_tool, github.com/wjyugutou/mouse_tool, native/src/devices/vt9_air.rs, read only).
 /// 1215, 1233 and 1244 send it too (VT3 Pro, VT1 Pro Max with captures, VT3 Pro Max), as the
 /// original C++ BatteryHub reads them.
-const LISTENED: [(u16, &str); 5] =
-    [(VT9, "Rapoo VT9 PRO"), (0x1200, "Rapoo VT9 Air"), (0x1215, "Rapoo VT3 Pro"), (0x1233, "Rapoo VT1 Pro Max"), (0x1244, "Rapoo VT3 Pro Max")];
+const LISTENED: [(u16, &str); 6] =
+    [(VT9, "Rapoo VT9 PRO"), (0x1200, "Rapoo VT9 Air"), (0x1215, "Rapoo VT3 Pro"), (0x1233, "Rapoo VT1 Pro Max"), (0x1244, "Rapoo VT3 Pro Max"),
+    // The keyboard + mouse combo receiver: its owner captured the same frame (#1048).
+    (0x1235, "Rapoo mouse")];
 
 const HEADER: [u8; 2] = [0xBB, 0xB0];
 const REPORT_LEN: usize = 7;

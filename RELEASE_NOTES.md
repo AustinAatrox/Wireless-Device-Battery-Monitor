@@ -23,14 +23,15 @@ Already installed? Use *Check for updates...* in the right-click menu (v1.1 and 
 - **Battery bar, percentage switch and percentage text size**, by [huantuoshen-prog](https://github.com/huantuoshen-prog) (#1012). The current looks stay as they were.
 - **Pause battery reads while a game is full screen** (off by default: *Settings*), for games that stutter on a read (#1036).
 - **More devices**, most of them not tried on hardware here. The full list with ids is in the README.
-  - **Mice:** ATK 8K receiver `373B:111A` ([dll-ops](https://github.com/dll-ops), #1041), the wired ATK A9 Ultimate paired with its wireless entry ([huantuoshen-prog](https://github.com/huantuoshen-prog), #1011), MCHOSE A5 V2 Ultra on its cable and second receiver (#1038), MCHOSE G3 Ultra Dual 8K (#985), Edifier HECATE G3M Pro (#508), Rapoo VT3S V2 ([MengQingSSSS](https://github.com/MengQingSSSS), #1037) and VT9 V2, A4Tech Bloody, AULA V9Pro+ / X9 receiver, VAXEE 8K receiver, Pulsar Link 8K Dongle.
-  - **Keyboards:** iKBC W200 / W210 ([yoru727](https://github.com/yoru727), #1019), Rapoo V700DIY-75 ([DCS-Vincent](https://github.com/DCS-Vincent), #1016).
+  - **Mice:** ATK 8K receiver `373B:111A` ([dll-ops](https://github.com/dll-ops), #1041), the wired ATK A9 Ultimate paired with its wireless entry ([huantuoshen-prog](https://github.com/huantuoshen-prog), #1011), MCHOSE A5 V2 Ultra on its cable and second receiver (#1038), MCHOSE G3 Ultra Dual 8K (#985), Edifier HECATE G3M Pro (#508), Rapoo VT3S V2 ([MengQingSSSS](https://github.com/MengQingSSSS), #1037) and VT9 V2, A4Tech Bloody, AULA V9Pro+ / X9 receiver, VAXEE 8K receiver, Pulsar Link 8K Dongle, Rapoo's keyboard + mouse combo receiver `24AE:1235` (#1048), PWNage Symm 3 `3662:2012`.
+  - **Keyboards:** CHERRY MX 8.3 on its USB cable ([yanghuiloong](https://github.com/yanghuiloong), #1050), iKBC W200 / W210 ([yoru727](https://github.com/yoru727), #1019), Rapoo V700DIY-75 ([DCS-Vincent](https://github.com/DCS-Vincent), #1016).
   - **Headsets:** ASUS ROG Strix Go 2.4 ([Rui0828](https://github.com/Rui0828), #1030), Corsair Virtuoso RGB Wireless ([enzorossi11](https://github.com/enzorossi11), #994), HyperX Cloud III S Wireless and Cloud Flight 2 on a shared Instant Pair receiver (#1036), XIBERIA K03S `36F9:C001`.
   - **Controllers:** BEITONG KP40 and KP70B, GameSir Cyclone 2 on its cable or dock.
 
 ### Fixed
 
 - **Logitech G435** reconnects, and a clear rise of its voltage shows as charging, by [MatiasOrlandini](https://github.com/MatiasOrlandini) (#997).
+- **Logitech over Bluetooth** is no longer listed twice, or greyed out, when it misses a read (#1047).
 - **Less memory and CPU:** the GPU temperature comes from Windows instead of NVIDIA's `nvml.dll`, which took about 20 MB at every reading, and the widget no longer hands memory back a hundred times a second.
 - **Ring style:** every earbuds layout looks as named, and temperature rings no longer overlap their labels.
 - Levels a little above 100 (fresh batteries) show as full ([yoru727](https://github.com/yoru727)).
