@@ -104,7 +104,9 @@ const TIMER_VIBRATION: usize = 30;
 const TIMER_CARD_AGE: usize = 32;
 /// Private memory the widget may keep resident; more is handed back to Windows at once.
 const KEEP_RESIDENT: usize = 700 * 1024;
-const MEMORY_LOOK: std::time::Duration = std::time::Duration::from_millis(10);
+/// Not more often: memory handed back and used again at once costs page faults (every 10 ms about
+/// 12,000 a second). From a second up, it mostly stays resident.
+const MEMORY_LOOK: std::time::Duration = std::time::Duration::from_millis(100);
 const CHARGE_FRAME_MS: u32 = 40;
 /// Length of the show / hide animation of the connection badges.
 const BADGE_MS: f32 = 220.0;

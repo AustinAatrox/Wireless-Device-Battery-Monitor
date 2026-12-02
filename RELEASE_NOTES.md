@@ -15,7 +15,7 @@ Already installed? Use *Check for updates...* in the right-click menu (v1.1 and 
 
 ### Added
 
-- **CPU temperature on desktop PCs** (AMD Zen and Intel). Switching it on asks once for administrator rights: BatteryHub installs the signed [PawnIO](https://pawnio.eu) driver (with winget, unless you have it) and a small helper that only reads the temperature. Uninstalling removes both, PawnIO only if BatteryHub installed it. Core Temp, HWiNFO and MSI Afterburner work as sources without that (#1002).
+- **CPU temperature on desktop PCs** (AMD Zen and Intel). Switching it on asks once for administrator rights: BatteryHub installs the signed [PawnIO](https://pawnio.eu) driver (with winget, unless you have it) and a small helper that only reads the temperature and runs only while it is shown. Uninstalling removes both, PawnIO only if BatteryHub installed it. Core Temp, HWiNFO and MSI Afterburner work as sources without that (#1002).
 - **Temperatures:** the CPU and GPU icons differ, and *Widget* → *Temperature* sets whether the reading shows beside the ring and from which temperature it turns red (60 to 90 °C, or never).
 - **Network speed** in the widget (off by default: *Widget* → *Show network speed*) (#1006).
 - **Captions for devices of the same kind**, so two mice can be told apart (#1026).
@@ -31,6 +31,7 @@ Already installed? Use *Check for updates...* in the right-click menu (v1.1 and 
 ### Fixed
 
 - **Logitech G435** reconnects, and a clear rise of its voltage shows as charging, by [MatiasOrlandini](https://github.com/MatiasOrlandini) (#997).
+- **Less CPU use:** the widget hands memory back to Windows less often, with Task Manager's figure as low as before.
 - **Ring style:** every earbuds layout looks as named, and temperature rings no longer overlap their labels.
 - Levels a little above 100 (fresh batteries) show as full ([yoru727](https://github.com/yoru727)).
 - MAONO microphones switched off show as disconnected.

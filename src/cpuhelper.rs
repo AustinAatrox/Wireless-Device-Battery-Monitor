@@ -6,7 +6,9 @@
 //!  * PawnIO, installed with winget unless it is already there;
 //!  * a copy of this program in Program Files, where only administrators can change it;
 //!  * a task that runs that copy as SYSTEM and does one thing: reads the temperature and puts it
-//!    into shared memory that everyone may read.
+//!    into shared memory that everyone may read. The task has no trigger: the widget starts it
+//!    while it shows the temperature (users may run it, not change it), and the helper ends a few
+//!    seconds after nobody wants it any more, so otherwise BatteryHub is a single process.
 //! Removing takes all of it away again, PawnIO only if BatteryHub installed it.
 //!
 //! shortcut: an update of BatteryHub leaves the helper's copy as it is; refresh it from the
@@ -16,6 +18,8 @@
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_ABANDONED, WAIT_OBJECT_0};
 use windows::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
@@ -23,7 +27,7 @@ use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_WRITE, MapViewOfFile, PAGE_READWRITE};
-use windows::Win32::System::Threading::{CreateMutexW, GetExitCodeProcess, INFINITE, ReleaseMutex, WaitForSingleObject};
+use windows::Win32::System::Threading::{CreateMutexW, GetExitCodeProcess, INFINITE, OpenMutexW, ReleaseMutex, SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject};
 use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, FOLDERID_ProgramFiles, FOLDERID_System, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows::core::{HSTRING, Owned, PCWSTR, w};
 
@@ -34,6 +38,10 @@ pub const REMOVE_ARG: &str = "--cpu-temp-remove";
 /// The helper's shared memory: [magic u32][°C i32][Unix seconds i64].
 pub const MAP_NAME: PCWSTR = w!("Global\\BatteryHubCpuTemp");
 pub const MAGIC: u32 = 0x5443_4842; // "BHCT"
+/// Held by the widget while it shows the processor's temperature.
+const WANTED: PCWSTR = w!("Global\\BatteryHubCpuTempWanted");
+/// Reads (2 s apart) without anybody holding `WANTED` before the helper ends.
+const UNWANTED_READS: u32 = 5;
 
 const FOLDER: &str = "BatteryHub CPU temperature";
 const EXE: &str = "batteryhub-cputemp.exe";
@@ -97,14 +105,42 @@ fn winget(verb: &str, extra: &[&str]) -> bool {
     run(&exe, &args)
 }
 
-/// The task as Task Scheduler's XML: at every start of Windows, as SYSTEM, with none of the
-/// default limits (three days, not on battery).
+/// The widget's side, called with every read of the sensors: says whether the temperature is shown
+/// and, if the helper is allowed but has no fresh reading, starts its task (at most once a minute).
+pub fn want(on: bool, reading: bool) {
+    static HELD: Mutex<(Option<usize>, Option<Instant>)> = Mutex::new((None, None));
+    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    if !on {
+        if let Some(handle) = held.0.take() {
+            let _ = unsafe { CloseHandle(HANDLE(handle as *mut c_void)) };
+        }
+        held.1 = None;
+        return;
+    }
+    if held.0.is_none() {
+        held.0 = unsafe { CreateMutexW(None, false, WANTED) }.ok().map(|h| h.0 as usize);
+    }
+    if !reading && installed() && held.1.is_none_or(|at| at.elapsed() >= Duration::from_secs(60)) {
+        held.1 = Some(Instant::now());
+        use std::os::windows::process::CommandExt;
+        let schtasks = crate::install::known_folder(&FOLDERID_System).join("schtasks.exe");
+        let _ = Command::new(schtasks).args(["/Run", "/TN", TASK]).creation_flags(NO_WINDOW).spawn();
+    }
+}
+
+fn wanted() -> bool {
+    unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, WANTED) }.map(|h| drop(unsafe { Owned::new(h) })).is_ok()
+}
+
+/// The task as Task Scheduler's XML: run on demand, as SYSTEM, with none of the default limits
+/// (three days, not on battery). Signed-in users may read and run it; only SYSTEM and
+/// administrators may change it.
 fn task_xml(exe: &str) -> String {
     let exe = exe.replace('&', "&amp;").replace('<', "&lt;");
     format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <Triggers><BootTrigger><Enabled>true</Enabled></BootTrigger></Triggers>
+  <RegistrationInfo><SecurityDescriptor>D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;IU)</SecurityDescriptor></RegistrationInfo>
   <Principals><Principal id="Author"><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
   <Settings>
     <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
@@ -261,7 +297,7 @@ fn everyone(sddl: &str) -> Option<SECURITY_ATTRIBUTES> {
     Some(SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: descriptor.0, bInheritHandle: false.into() })
 }
 
-/// `--cpu-temp-helper`, run by the task: a reading every 2 s until Windows shuts down.
+/// `--cpu-temp-helper`, run by the task: a reading every 2 s while somebody wants it.
 pub fn serve() -> i32 {
     // SYSTEM writes, everyone reads.
     let Some(access) = everyone("D:(A;;GA;;;SY)(A;;GR;;;WD)") else { return 1 };
@@ -275,7 +311,12 @@ pub fn serve() -> i32 {
         view.Value.cast::<u8>()
     };
     let mut sensor = None;
+    let mut unwanted = 0;
     loop {
+        unwanted = if wanted() { 0 } else { unwanted + 1 };
+        if unwanted >= UNWANTED_READS {
+            return 0;
+        }
         if sensor.is_none() {
             sensor = Sensor::open();
         }
@@ -309,6 +350,6 @@ mod tests {
     #[test]
     fn the_task_runs_the_copy_as_system_without_limits() {
         let xml = task_xml(r"C:\Program Files\A & B\x.exe");
-        assert!(xml.contains("S-1-5-18") && xml.contains("PT0S") && xml.contains("A &amp; B") && xml.contains(HELPER_ARG));
+        assert!(!xml.contains("Trigger") && xml.contains("GRGX;;;IU") && xml.contains("S-1-5-18") && xml.contains("PT0S") && xml.contains("A &amp; B") && xml.contains(HELPER_ARG));
     }
 }

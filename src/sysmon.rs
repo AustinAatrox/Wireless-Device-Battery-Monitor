@@ -129,6 +129,7 @@ fn read_loop(target: WindowTarget, msg: u32) {
         let sources = enabled();
         if !sources.any() {
             RUNNING.store(false, Ordering::SeqCst);
+            crate::cpuhelper::want(false, false);
             // Turned on again while we were leaving: whoever claims RUNNING keeps going.
             if enabled().any() && !RUNNING.swap(true, Ordering::SeqCst) {
                 continue;
@@ -163,9 +164,9 @@ fn read_loop(target: WindowTarget, msg: u32) {
             cpu_prev = None;
         }
 
-        if sources.cpu_temp {
-            items.extend(temperature_sensor(DeviceKind::Cpu, crate::cputemp::read()));
-        }
+        let celsius = sources.cpu_temp.then(crate::cputemp::read).flatten();
+        crate::cpuhelper::want(sources.cpu_temp, celsius.is_some());
+        items.extend(temperature_sensor(DeviceKind::Cpu, celsius));
         if track_gpu {
             items.extend(temperature_sensor(DeviceKind::Gpu, gpu_temp.sample(&active)));
         }
