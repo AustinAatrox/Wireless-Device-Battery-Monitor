@@ -2756,7 +2756,7 @@ impl App {
                 // Ring style: the icon inside a ring filled clockwise to the level. On power the
                 // top segment moves aside (with round ends), the unfilled remainder fades away and
                 // a bolt takes the gap; unplugging plays the same animation backwards.
-                let on_power = d.is_charging() || d.is_full();
+                let on_power = d.shows_charging() || d.shows_full();
                 let now = Instant::now();
                 let (open, fill, animating) = self.ring_charge_state(&d.key, on_power, d.percent, now);
                 let base_color = match settings::level_band(d, threshold).filter(|_| bands) {
@@ -3085,8 +3085,7 @@ impl App {
         let t = (self.charge_t0.elapsed().as_secs_f32() * 1000.0 % CHARGE_SWEEP_MS) / CHARGE_SWEEP_MS;
         for (i, it) in items.iter().enumerate() {
             if let Some(d) = &it.dev
-                && d.is_charging()
-                && !d.is_full()
+                && d.shows_charging()
                 && it.p >= 1.0
             {
                 let off = moves.get(i).map_or(0, |m| m.0);
@@ -3127,9 +3126,9 @@ impl App {
     }
 
     fn ring_power(d: &DeviceStatus) -> RingPower {
-        if d.is_full() {
+        if d.shows_full() {
             RingPower::Full
-        } else if d.is_charging() {
+        } else if d.shows_charging() {
             RingPower::Charging
         } else {
             RingPower::Off
@@ -3201,7 +3200,7 @@ impl App {
     /// The charging animation runs while it is on and some shown device is charging.
     fn charging_shown(&self) -> bool {
         let anim = self.charge_anim || self.views.values().any(|v| v.lay.as_ref().is_some_and(|l| l.look.charge_anim));
-        anim && !self.fallback && self.connected().iter().any(|d| !self.pool_hidden.contains(&d.key) && d.is_charging() && !d.is_full())
+        anim && !self.fallback && self.connected().iter().any(|d| !self.pool_hidden.contains(&d.key) && d.shows_charging())
     }
 
     fn sync_charge_timer(&self) {
@@ -5058,7 +5057,7 @@ impl App {
         );
         let reading = if d.is_system() { self.sensor_seq } else { 0 };
         let temperature = d.temp.map(|celsius| (celsius, self.temperature_unit));
-        batteryhub::util::fnv1a(&format!("{text}|{reading}|{age:?}|{temperature:?}")) as u64
+        batteryhub::util::fnv1a(&format!("{text}|{reading}|{age:?}|{temperature:?}|{}", d.is_charging_estimated())) as u64
     }
 
     /// The card's content for `d`: from the cache when nothing changed, else drawn again.
@@ -5348,6 +5347,8 @@ impl App {
             line.push_str(&format!(" · {}", if d.full { tr("Full") } else { tr("Charging") }));
         } else if d.asleep {
             line.push_str(&format!(" · {}", tr("Asleep")));
+        } else if d.is_charging_estimated() {
+            line.push_str(&format!(" · {}", if d.shows_full() { tr("Full") } else { tr("Charging") }));
         }
         let via = mask(&line, small_f, light);
         cv.draw(&via, pad, y, dim, 255);
@@ -9368,9 +9369,9 @@ fn tip_of(d: &DeviceStatus, units: TemperatureUnit) -> String {
     let numeric = level.ends_with('%');
     let state = if d.asleep {
         format!(" ({})", tr("asleep"))
-    } else if d.is_full() && numeric {
+    } else if d.shows_full() && numeric {
         format!(" ({})", tr("full"))
-    } else if d.charging && numeric {
+    } else if (d.charging || d.is_charging_estimated()) && numeric {
         format!(" ({})", tr("charging"))
     } else {
         String::new()
