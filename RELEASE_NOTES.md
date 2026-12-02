@@ -31,7 +31,7 @@ Already installed? Use *Check for updates...* in the right-click menu (v1.1 and 
 ### Fixed
 
 - **Logitech G435** reconnects, and a clear rise of its voltage shows as charging, by [MatiasOrlandini](https://github.com/MatiasOrlandini) (#997).
-- **Less CPU use and smaller spikes:** the widget hands memory back to Windows once a second instead of a hundred times; Task Manager's memory figure is a little higher for it.
+- **Less memory and CPU:** the GPU temperature comes from Windows instead of NVIDIA's `nvml.dll`, which took about 20 MB at every reading, and the widget no longer hands memory back a hundred times a second.
 - **Ring style:** every earbuds layout looks as named, and temperature rings no longer overlap their labels.
 - Levels a little above 100 (fresh batteries) show as full ([yoru727](https://github.com/yoru727)).
 - MAONO microphones switched off show as disconnected.

@@ -104,11 +104,11 @@ const TIMER_VIBRATION: usize = 30;
 /// The hover card's relative measurement time is about to change.
 const TIMER_CARD_AGE: usize = 32;
 /// Private memory the widget may keep resident; more is handed back to Windows at the next look.
-const KEEP_RESIDENT: usize = 700 * 1024;
+const KEEP_RESIDENT: usize = 1536 * 1024;
 /// Not more often: memory handed back and used again at once costs page faults and CPU spikes
-/// (every 10 ms about 12,000 faults a second, every second about 5,000). With much longer pauses
-/// it stays resident (about 22 MB).
-const MEMORY_LOOK: std::time::Duration = std::time::Duration::from_secs(1);
+/// (every 10 ms about 12,000 faults a second). With this and `KEEP_RESIDENT` the figure stays
+/// around 1 MB, with short peaks near 3 MB.
+const MEMORY_LOOK: std::time::Duration = std::time::Duration::from_millis(250);
 const CHARGE_FRAME_MS: u32 = 40;
 /// Length of the show / hide animation of the connection badges.
 const BADGE_MS: f32 = 220.0;
@@ -7857,7 +7857,7 @@ fn private_resident() -> Option<usize> {
 
 /// Keeps the memory in use low from the first moment, on a thread of its own so that it also does
 /// while the others are busy: whatever a read, a redraw or the start needed goes back to Windows
-/// within a second or so (a page used again comes back from its standby list, without the disk). Where the
+/// within a moment (a page used again comes back from its standby list, without the disk). Where the
 /// figure is not counted, everything is handed back every ten seconds.
 fn watch_memory() {
     let _ = std::thread::Builder::new().name("memory".into()).stack_size(64 * 1024).spawn(|| loop {
