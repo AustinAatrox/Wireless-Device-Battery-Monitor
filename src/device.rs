@@ -180,6 +180,8 @@ pub struct DeviceStatus {
     /// Level of the spare battery in the device's charging dock; None = no dock, or it is empty.
     pub dock_percent: Option<i32>,
     pub charging: bool,
+    /// A voltage trend suggests charging, without a confirmed power state.
+    pub charging_estimated: bool,
     /// On power and fully charged.
     pub full: bool,
     pub asleep: bool,
@@ -216,6 +218,7 @@ impl Default for DeviceStatus {
             level_text: String::new(),
             dock_percent: None,
             charging: false,
+            charging_estimated: false,
             full: false,
             asleep: false,
             connected: true,
@@ -257,9 +260,9 @@ impl DeviceStatus {
         } else {
             "?".into()
         };
-        if self.is_full() {
+        if self.shows_full() {
             t.push_str(" ✓");
-        } else if self.charging {
+        } else if self.charging || self.is_charging_estimated() {
             t.push_str(" ⚡");
         }
         if self.asleep {
@@ -276,6 +279,19 @@ impl DeviceStatus {
     /// Charging (on power, not yet full).
     pub fn is_charging(&self) -> bool {
         self.connected && self.charging && !self.is_full()
+    }
+
+    pub fn is_charging_estimated(&self) -> bool {
+        self.charging_estimated && self.connected && !self.asleep && !self.charging && !self.full
+    }
+
+    /// Use the same battery indicator for inferred and reported charging.
+    pub fn shows_charging(&self) -> bool {
+        self.is_charging() || (self.is_charging_estimated() && self.percent < 100)
+    }
+
+    pub fn shows_full(&self) -> bool {
+        self.is_full() || (self.is_charging_estimated() && self.percent >= 100)
     }
 
     /// A system sensor of sysmon.rs (CPU, GPU, RAM): its percent is the load, not a battery
@@ -312,9 +328,9 @@ impl DeviceStatus {
     pub fn charge_text(&self) -> String {
         let state = if !self.connected {
             n_("disconnected")
-        } else if self.is_full() {
+        } else if self.shows_full() {
             n_("fully charged")
-        } else if self.charging {
+        } else if self.charging || self.is_charging_estimated() {
             n_("charging")
         } else if self.asleep {
             n_("asleep, last known level")
