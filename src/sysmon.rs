@@ -1,11 +1,13 @@
-//! The system sensors of the CPU / GPU / RAM widget: load, memory in use and temperatures.
+//! The system sensors of the CPU / GPU / RAM widget: load, memory in use, temperatures and the
+//! network speed.
 //!
 //! Everything is read without a kernel driver and without new dependencies:
 //!  * CPU load: `GetSystemTimes` between two reads (kernel time includes idle);
 //!  * RAM: `GlobalMemoryStatusEx` (percentage, total and available bytes);
 //!  * GPU load: the engines' running times from the graphics kernel (D3DKMTQueryStatistics), the
 //!    figures Task Manager shows, for any maker's card.
-//!  * GPU temperature: NVML, from the NVIDIA driver.
+//!  * GPU temperature: NVML, from the NVIDIA driver;
+//!  * network speed: the byte counters of the network cards (`GetIfTable2`) between two reads.
 //!
 //! A background thread reads the sensors every INTERVAL_MS and posts them to the taskbar window,
 //! which draws them in a widget of their own: they are never battery devices.
@@ -24,6 +26,8 @@ use windows::Wdk::Graphics::Direct3D::{
 use windows::Win32::Devices::DeviceAndDriverInstallation::{CM_Get_DevNode_PropertyW, CR_SUCCESS, GUID_DEVCLASS_DISPLAY};
 use windows::Win32::Devices::Properties::{DEVPKEY_Device_Address, DEVPKEY_Device_BusNumber, DEVPKEY_Device_PowerData, DEVPROP_TYPE_BINARY, DEVPROPTYPE};
 use windows::Win32::Foundation::{FILETIME, HMODULE, HWND};
+use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_ROW2, MIB_IF_TABLE2};
+use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows::Win32::System::Power::{CM_POWER_DATA, PowerDeviceD0};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
@@ -48,7 +52,7 @@ pub const GPU_TEMPERATURE_LABEL: &str = n_("GPU temperature");
 
 /// The window the readings go to and the message they arrive as (set once at start-up).
 static TARGET: Mutex<Option<(WindowTarget, u32)>> = Mutex::new(None);
-static ENABLED: Mutex<Sources> = Mutex::new(Sources { loads: false, gpu_temp: false });
+static ENABLED: Mutex<Sources> = Mutex::new(Sources { loads: false, gpu_temp: false, net: false });
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// Remembers where the readings go. Call once at start-up.
@@ -77,11 +81,12 @@ impl Sensor {
 pub struct Sources {
     pub loads: bool,
     pub gpu_temp: bool,
+    pub net: bool,
 }
 
 impl Sources {
     pub fn any(self) -> bool {
-        self.loads || self.gpu_temp
+        self.loads || self.gpu_temp || self.net
     }
 }
 
@@ -105,10 +110,15 @@ fn read_loop(target: WindowTarget, msg: u32) {
     let mut cpu_prev: Option<(u64, u64)> = None;
     let mut gpu = Gpu::default();
     let mut gpu_temp = GpuTemperature::default();
+    // Bytes received and sent by the last read, and when.
+    let mut net_prev: Option<(u64, u64, Instant)> = None;
     // The loads are counted between two reads. Prime them so the first result includes the loads.
     if enabled().loads {
         cpu_load(&mut cpu_prev);
         gpu.sample(false);
+    }
+    if enabled().net {
+        network_speed(&mut net_prev);
     }
     loop {
         std::thread::sleep(Duration::from_millis(INTERVAL_MS));
@@ -151,6 +161,12 @@ fn read_loop(target: WindowTarget, msg: u32) {
 
         if track_gpu {
             items.extend(temperature_sensor(DeviceKind::Gpu, gpu_temp.sample(&active)));
+        }
+
+        if !sources.net {
+            net_prev = None;
+        } else if let Some((down, up)) = network_speed(&mut net_prev) {
+            items.push(network_sensor(down, up));
         }
 
         target.post(msg, items);
@@ -210,6 +226,58 @@ fn memory_load() -> Option<(i32, u64, u64)> {
     let mut ms = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
     unsafe { GlobalMemoryStatusEx(&mut ms).ok()? };
     Some((ms.dwMemoryLoad.min(100) as i32, ms.ullTotalPhys.saturating_sub(ms.ullAvailPhys), ms.ullTotalPhys))
+}
+
+// ---- network ----------------------------------------------------------------------------------
+
+/// Bytes received and sent by the machine's network cards since they started. Only real cards that
+/// are up: a VPN or a virtual adapter carries the same bytes once more.
+fn network_bytes() -> Option<(u64, u64)> {
+    let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+    unsafe {
+        if GetIfTable2(&mut table).0 != 0 || table.is_null() {
+            return None;
+        }
+        let rows = std::slice::from_raw_parts((&raw const (*table).Table).cast::<MIB_IF_ROW2>(), (*table).NumEntries as usize);
+        let sum = rows
+            .iter()
+            // Bit 0: a hardware interface; bit 1: a filter on top of one.
+            .filter(|r| r.InterfaceAndOperStatusFlags._bitfield & 0b11 == 1 && r.OperStatus == IfOperStatusUp)
+            .fold((0u64, 0u64), |s, r| (s.0.saturating_add(r.InOctets), s.1.saturating_add(r.OutOctets)));
+        FreeMibTable(table.cast());
+        Some(sum)
+    }
+}
+
+/// Bytes a second down and up since the previous read (None on the first one).
+fn network_speed(prev: &mut Option<(u64, u64, Instant)>) -> Option<(u64, u64)> {
+    let (down, up) = network_bytes()?;
+    let now = Instant::now();
+    let before = prev.replace((down, up, now))?;
+    let secs = now.duration_since(before.2).as_secs_f64();
+    // A card that went away takes its count with it: that read is 0, not a huge number.
+    let rate = |new: u64, old: u64| (new.saturating_sub(old) as f64 / secs).round() as u64;
+    (secs > 0.0).then(|| (rate(down, before.0), rate(up, before.1)))
+}
+
+/// "0 KB/s", "950 KB/s", "1.2 MB/s", "112 MB/s".
+pub fn speed_text(bytes: u64) -> String {
+    let (kb, mb) = (bytes as f64 / 1024.0, bytes as f64 / (1024.0 * 1024.0));
+    if kb < 999.5 {
+        format!("{kb:.0} KB/s")
+    } else if mb < 99.95 {
+        format!("{} MB/s", crate::i18n::decimal(mb, 1))
+    } else {
+        format!("{mb:.0} MB/s")
+    }
+}
+
+/// Between the two speeds of the network sensor's reading.
+pub const SPEED_GAP: &str = "  ";
+
+fn network_sensor(down: u64, up: u64) -> Sensor {
+    let level_text = format!("\u{2193} {}{SPEED_GAP}\u{2191} {}", speed_text(down), speed_text(up));
+    Sensor { status: DeviceStatus { level_text, ..sensor("net", DeviceKind::Network, -1) }, memory: None }
 }
 
 // ---- graphics processors -----------------------------------------------------------------------
@@ -459,6 +527,14 @@ fn ink(kind: DeviceKind, thermometer: bool, x: f32, y: f32, line: f32) -> bool {
             || inside(0.66, 0.46, 0.9, 0.46 + line);
     }
     match kind {
+        DeviceKind::Network => {
+            // Two arrows, one down and one up.
+            let head = |cx: f32, tip: f32, up: bool| {
+                let from = if up { y - tip } else { tip - y };
+                (0.0..0.3).contains(&from) && (x - cx).abs() < from * 0.75
+            };
+            inside(0.28 - line / 2.0, 0.08, 0.28 + line / 2.0, 0.7) || head(0.28, 0.94, false) || inside(0.72 - line / 2.0, 0.3, 0.72 + line / 2.0, 0.92) || head(0.72, 0.06, true)
+        }
         DeviceKind::Cpu => {
             let pin = [0.32, 0.5, 0.68].iter().any(|&p: &f32| {
                 let on = |v: f32| (v - p).abs() < line / 2.0;
@@ -554,6 +630,16 @@ mod tests {
         let gpu = temperature_sensor(DeviceKind::Gpu, Some(51)).unwrap();
         assert_eq!(gpu.status.key, "sys:gpu-temp");
         assert_eq!(gpu.status.level(), "51 °C");
+    }
+
+    #[test]
+    fn network_speed_is_counted_between_two_reads() {
+        assert_eq!([0, 971_776, 1_258_291, 117_440_512].map(speed_text), ["0 KB/s", "949 KB/s", "1.2 MB/s", "112 MB/s"]);
+        let mut prev = None;
+        assert!(network_speed(&mut prev).is_none() && prev.is_some());
+        prev = Some((u64::MAX, u64::MAX, Instant::now() - Duration::from_secs(1)));
+        assert_eq!(network_speed(&mut prev), Some((0, 0)));
+        assert!(network_sensor(1024, 0).status.is_system());
     }
 
     #[test]

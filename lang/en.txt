@@ -462,3 +462,6 @@ Medium (14 px) = Medium (14 px)
 Large (15 px) = Large (15 px)
 Extra large (16 px) = Extra large (16 px)
 Bold percentage text = Bold percentage text
+Captions for devices of the same kind = Captions for devices of the same kind
+Show network speed = Show network speed
+Network = Network

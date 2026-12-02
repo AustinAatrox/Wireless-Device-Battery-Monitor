@@ -361,6 +361,8 @@ const ID_SOUND_TEST: usize = 222;
 const ID_SOUND_RESET: usize = 223;
 const ID_SHOW_BAR: usize = 224;
 const ID_SHOW_PERCENT: usize = 225;
+const ID_CAPTIONS: usize = 226;
+const ID_NETWORK_SPEED: usize = 227;
 const TEXT_SIZES: [(u32, &str); 5] = [
     (12, n_("Small (12 px)")),
     (13, n_("Normal (13 px)")),
@@ -570,6 +572,8 @@ struct App {
     ring_percent: bool,
     /// Show battery level bar beside the icon/ring.
     show_bar: bool,
+    /// "Captions for devices of the same kind" turned off.
+    captions_off: bool,
     /// Strip percentage text size in logical pixels; 0 = `TEXT_SIZE_DEFAULT`.
     text_size: u32,
     /// Bold strip percentage text.
@@ -886,9 +890,9 @@ struct Look {
 }
 
 /// The registry names of a look's switches.
-const LOOK_VALUES: [&str; 11] = [
+const LOOK_VALUES: [&str; 12] = [
     "WidgetStyle", "CompactWidget", "WidgetBackground", "ConnectionIcons", "ChargingAnimation", "SystemStats", "LevelColors", "GpuTemperature",
-    "HidePercent", "RingPercent", "ShowBar",
+    "HidePercent", "RingPercent", "ShowBar", "NetworkSpeed",
 ];
 
 impl Look {
@@ -897,7 +901,7 @@ impl Look {
         if self.ring { self.ring_percent } else { !self.percent_off }
     }
 
-    fn switches(&self) -> [bool; 11] {
+    fn switches(&self) -> [bool; 12] {
         [
             self.ring,
             self.compact,
@@ -910,20 +914,22 @@ impl Look {
             self.percent_off,
             self.ring_percent,
             self.show_bar,
+            self.sources.net,
         ]
     }
 
     fn from_switches(
-        [ring, compact, background, badges, charge_anim, loads, level_colors, gpu_temp, percent_off, ring_percent, show_bar]: [bool; 11],
+        [ring, compact, background, badges, charge_anim, loads, level_colors, gpu_temp, percent_off, ring_percent, show_bar, net]: [bool; 12],
         hidden: HashSet<String>,
     ) -> Look {
-        let sources = Sources { loads, gpu_temp };
+        let sources = Sources { loads, gpu_temp, net };
         Look { ring, compact, background, badges, charge_anim, sources, level_colors, percent_off, ring_percent, show_bar, hidden }
     }
 
     fn sensor_enabled(&self, status: &DeviceStatus) -> bool {
         match (status.kind, status.temp) {
             (DeviceKind::Gpu, Some(_)) => self.sources.gpu_temp,
+            (DeviceKind::Network, _) => self.sources.net,
             _ => self.sources.loads,
         }
     }
@@ -1896,6 +1902,71 @@ fn half_mask(m: &Mask, right: bool) -> Mask {
     Mask { w, h: m.h, a }
 }
 
+/// The caption of every item whose kind another item shares (system sensors have none).
+fn item_captions(items: &[Item]) -> HashMap<usize, String> {
+    let mut kinds: Vec<(DeviceKind, Vec<(usize, &str)>)> = Vec::new();
+    for (i, d) in items.iter().enumerate().filter_map(|(i, it)| it.dev.as_ref().map(|d| (i, d))).filter(|(_, d)| !d.is_system()) {
+        match kinds.iter_mut().find(|k| k.0 == d.kind) {
+            Some(k) => k.1.push((i, &d.name)),
+            None => kinds.push((d.kind, vec![(i, &d.name)])),
+        }
+    }
+    kinds
+        .iter()
+        .filter(|k| k.1.len() > 1)
+        .flat_map(|k| {
+            let names: Vec<&str> = k.1.iter().map(|n| n.1).collect();
+            k.1.iter().map(|n| n.0).zip(settings::captions(&names)).collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// `text` in the lower right corner of `icon`, the icon cleared 1 px around it so both stay readable
+/// on any taskbar. As tall as the icon; wider only for a caption wider than it.
+fn captioned(icon: &Mask, text: &Mask) -> Mask {
+    let (w, h) = (icon.w.max(text.w), icon.h.max(text.h));
+    let mut a = vec![0u8; (w * h) as usize];
+    for y in 0..icon.h {
+        let from = (y * icon.w) as usize;
+        let to = (y * w) as usize;
+        a[to..to + icon.w as usize].copy_from_slice(&icon.a[from..from + icon.w as usize]);
+    }
+    // Under the lowest drawn row of the icon, not of its font cell.
+    let bottom = (0..icon.h).rev().find(|&y| (0..icon.w).any(|x| icon.a[(y * icon.w + x) as usize] > 60)).map_or(h, |y| y + 1);
+    let (x0, y0) = (w - text.w, (bottom + 1).min(h) - text.h);
+    let y0 = y0.max(0);
+    for y in (y0 - 1).max(0)..(y0 + text.h + 1).min(h) {
+        for x in (x0 - 1).max(0)..w {
+            a[(y * w + x) as usize] = 0;
+        }
+    }
+    for y in 0..text.h {
+        for x in 0..text.w {
+            a[((y0 + y) * w + x0 + x) as usize] = text.a[(y * text.w + x) as usize];
+        }
+    }
+    Mask { w, h, a }
+}
+
+/// The network sensor's two speeds in two lines, right-aligned in a width that stays put while the
+/// figures change. A vertical taskbar is narrow: "↓ 1.2 MB/s" becomes "↓1.2M".
+fn speed_mask(reading: &str, vertical: bool, font: HFONT, light: bool) -> Mask {
+    let short = |t: &str| if vertical { t.replace(' ', "").replace("B/s", "") } else { t.to_string() };
+    let room = mask(&short("\u{2193} 888 MB/s"), font, light).w;
+    let line = |t: &str| {
+        let m = mask(&short(t), font, light);
+        let (w, h) = (m.w.max(room), mask(&short("\u{2193} 8 KB/s"), font, light).h.max(m.h));
+        let mut a = vec![0u8; (w * h) as usize];
+        for y in 0..m.h {
+            let to = (y * w + w - m.w) as usize;
+            a[to..to + m.w as usize].copy_from_slice(&m.a[(y * m.w) as usize..((y + 1) * m.w) as usize]);
+        }
+        Mask { w, h, a }
+    };
+    let (down, up) = reading.split_once(batteryhub::sysmon::SPEED_GAP).unwrap_or((reading, ""));
+    stack_masks(&line(down), &line(up), 2)
+}
+
 /// A battery bar with rounded ends.
 fn bar_mask(w: i32, h: i32) -> Mask {
     let (w, h) = (w.max(1), h.max(1));
@@ -2174,6 +2245,7 @@ struct Fonts {
     bolt: HFONT,
     text: HFONT,
     badge: HFONT,
+    caption: HFONT,
     badge_icon: HFONT,
     card_icon: HFONT,
     card_name: HFONT,
@@ -2195,6 +2267,7 @@ impl Fonts {
             bolt: make_font(px(11.0), 400, "Segoe Fluent Icons", "Segoe MDL2 Assets", 0),
             text: make_font(px(size as f32), weight, "Segoe UI Variable Text", "Segoe UI", fallback_px),
             badge: make_font(px(9.0), 600, "Segoe UI Variable Text", "Segoe UI", px(8.0)),
+            caption: make_font(px(8.0), 700, "Segoe UI Variable Small", "Segoe UI", px(8.0)),
             badge_icon: make_font(px(10.0), 400, "Segoe Fluent Icons", "Segoe MDL2 Assets", 0),
             card_icon: make_font(px(16.0), 400, "Segoe Fluent Icons", "Segoe MDL2 Assets", 0),
             card_name: make_font(px(15.0), 600, "Segoe UI Variable Text", "Segoe UI", 0),
@@ -2207,7 +2280,7 @@ impl Fonts {
 impl Drop for Fonts {
     fn drop(&mut self) {
         forget_masks();
-        for f in [self.icons, self.bolt, self.text, self.badge, self.badge_icon, self.card_icon, self.card_name, self.card_big, self.card_small] {
+        for f in [self.icons, self.bolt, self.text, self.badge, self.caption, self.badge_icon, self.card_icon, self.card_name, self.card_big, self.card_small] {
             unsafe {
                 let _ = DeleteObject(HGDIOBJ(f.0));
             }
@@ -2431,6 +2504,7 @@ impl App {
                 let other = self.look_for_bar(bar).sources;
                 sources.loads |= other.loads;
                 sources.gpu_temp |= other.gpu_temp;
+                sources.net |= other.net;
             }
         }
         sources
@@ -2522,8 +2596,8 @@ impl App {
     }
 
     /// The fonts of the strip (icons, bolt, text, connection icon) for DPI scale `s`.
-    fn strip_fonts(&mut self, s: f32) -> (HFONT, HFONT, HFONT, HFONT) {
-        let all = |f: &Fonts| (f.icons, f.bolt, f.text, f.badge_icon);
+    fn strip_fonts(&mut self, s: f32) -> (HFONT, HFONT, HFONT, HFONT, HFONT) {
+        let all = |f: &Fonts| (f.icons, f.bolt, f.text, f.badge_icon, f.caption);
         if s == self.scale() {
             self.ensure_fonts();
             return self.fonts.as_ref().map(all).unwrap_or_default();
@@ -2627,7 +2701,7 @@ impl App {
         let light = self.light;
         let fg = if light { rgb(0, 0, 0) } else { rgb(255, 255, 255) };
         let red = ui::low_color(light);
-        let (icons, _, text, _) = self.strip_fonts(s);
+        let (icons, _, text, _, _) = self.strip_fonts(s);
         let ring = self.ring;
         let font = if ring { self.ring_font(s) } else { icons };
         let full = device_icon(d, font, light);
@@ -2705,7 +2779,10 @@ impl App {
         // Same colours, fonts and spacing as the original C++ widget.
         let fg = if light { rgb(0, 0, 0) } else { rgb(255, 255, 255) };
         let red = ui::low_color(light);
-        let (icons, bolt, text, badge_icon_font) = self.strip_fonts(s);
+        let (icons, bolt, text, badge_icon_font, caption_font) = self.strip_fonts(s);
+        // Two devices of one kind look alike: each gets a few letters of its name (#1026). Not in the
+        // ring style, where there is no room inside the ring, nor on a vertical taskbar.
+        let captions = if self.captions_off || self.ring || vertical { HashMap::new() } else { item_captions(items) };
         // The drops are drawn for a short while after the menu toggle even when they are being
         // turned off, so they fade out instead of vanishing in one frame. A fade never scales or
         // blurs the tiny mark (which made it disappear in earlier builds).
@@ -2773,6 +2850,14 @@ impl App {
                 if let Some(c) = bolt_color.filter(|_| !self.ring) {
                     pieces.push(Piece::new(Some(i), mask("\u{E945}", bolt, light), c, alpha, 0));
                 }
+                continue;
+            }
+            if d.kind == DeviceKind::Network {
+                // Two speeds, one over the other; there is no level, so no ring or bar either.
+                let mut icon = Piece::new(Some(i), device_icon(d, icons, light), own, alpha, px(5.0));
+                icon.glow = glow;
+                pieces.push(icon);
+                pieces.push(Piece::new(Some(i), speed_mask(&d.level_text, vertical, text, light), fg, alpha, 0));
                 continue;
             }
             if self.ring && d.percent < 0 && let Some(celsius) = d.temp {
@@ -2880,7 +2965,10 @@ impl App {
                 let mut icon_piece = match custom_piece(Some(i), kept.icon.as_deref(), px(24.0), icon_tint(low), alpha, icon_gap) {
                     Some(p) => p,
                     None => {
-                        let icon = device_icon(d, icons, light);
+                        let mut icon = device_icon(d, icons, light);
+                        if let Some(c) = captions.get(&i) {
+                            icon = captioned(&icon, &mask(c, caption_font, light));
+                        }
                         match buds_low {
                             // Each bud of the drawn earbuds in its own colour (left bud in the left half).
                             Some((l, r)) if d.kind == DeviceKind::Earbuds => {
@@ -5244,6 +5332,16 @@ impl App {
             cv.draw(&temperature, reading_x, y, color, 255);
         }
         y += px(40.0);
+        if d.kind == DeviceKind::Network {
+            // The speeds as they are now: their scale changes too much for a chart of percents.
+            for text in d.level_text.split(batteryhub::sysmon::SPEED_GAP) {
+                cv.draw(&mask(text, big_f, light), pad, y - px(40.0), fg, 255);
+                y += px(34.0);
+            }
+            let h = (y - px(40.0) + pad).clamp(1, tall);
+            cv.px.truncate((w * h) as usize);
+            return (w, h, cv.px);
+        }
         if let Some((used, total)) = self.sensors.iter().find(|x| x.status.key == d.key).and_then(|x| x.memory) {
             let gb = |bytes: u64| format!("{} GB", batteryhub::i18n::decimal(bytes as f64 / (1u64 << 30) as f64, 1));
             for text in [
@@ -7395,6 +7493,7 @@ impl App {
         self.lock_order = batteryhub::util::reg_get_dword(SETTINGS_KEY, "LockDeviceOrder").unwrap_or(0) != 0;
         self.charge_anim = batteryhub::util::reg_get_dword(SETTINGS_KEY, "ChargingAnimation").unwrap_or(0) != 0;
         self.grey_card = batteryhub::util::reg_get_dword(SETTINGS_KEY, "GreyCard").unwrap_or(0) != 0;
+        self.captions_off = batteryhub::util::reg_get_dword(SETTINGS_KEY, "HideCaptions").unwrap_or(0) != 0;
         self.level_colors = batteryhub::util::reg_get_dword(SETTINGS_KEY, "LevelColors").unwrap_or(0) != 0;
         self.ring = batteryhub::util::reg_get_dword(SETTINGS_KEY, "WidgetStyle").unwrap_or(0) == 1;
         self.percent_off = batteryhub::util::reg_get_dword(SETTINGS_KEY, "HidePercent").unwrap_or(0) != 0;
@@ -7407,7 +7506,7 @@ impl App {
         settings::ORDER_LOCKED.store(self.lock_order, std::sync::atomic::Ordering::Relaxed);
         self.hide_empty = batteryhub::util::reg_get_dword(SETTINGS_KEY, "HideWhenEmpty").unwrap_or(0) != 0;
         let enabled = |name| batteryhub::util::reg_get_dword(SETTINGS_KEY, name).unwrap_or(0) != 0;
-        self.sensor_sources = Sources { loads: enabled("SystemStats"), gpu_temp: enabled("GpuTemperature") };
+        self.sensor_sources = Sources { loads: enabled("SystemStats"), gpu_temp: enabled("GpuTemperature"), net: enabled("NetworkSpeed") };
         self.temperature_unit = settings::temperature_unit(SETTINGS_KEY);
         self.offset_y = batteryhub::util::reg_get_dword(SETTINGS_KEY, "TaskbarOffsetY").unwrap_or(0) as i32;
         self.background = batteryhub::util::reg_get_dword(SETTINGS_KEY, "WidgetBackground").unwrap_or(0) != 0;
@@ -8377,6 +8476,8 @@ unsafe fn show_menu(from: Option<HWND>) {
                 icons.set(widget, ID_COMPACT as u32, false, ui::glyph::SHRINK);
                 let _ = AppendMenuW(widget, MF_STRING | check(look.sources.loads), ID_SYSTEM_STATS, &windows::core::HSTRING::from(tr("Show CPU, GPU and RAM")));
                 icons.set(widget, ID_SYSTEM_STATS as u32, false, ui::glyph::CHIP);
+                let _ = AppendMenuW(widget, MF_STRING | check(look.sources.net), ID_NETWORK_SPEED, &windows::core::HSTRING::from(tr("Show network speed")));
+                icons.set(widget, ID_NETWORK_SPEED as u32, false, ui::glyph::WIFI);
                 if let Ok(sub) = CreatePopupMenu() {
                     ui::MenuIcons::check_or_icon(sub);
                     for (id, label, on) in [(ID_GPU_TEMPERATURE, GPU_TEMPERATURE_LABEL, look.sources.gpu_temp)] {
@@ -8525,6 +8626,8 @@ unsafe fn show_menu(from: Option<HWND>) {
                 icons.set(widget, ID_LEVEL_COLORS as u32, false, ui::glyph::COLOR);
                 let _ = AppendMenuW(widget, MF_STRING | check(connection_icons), ID_CONNECTION_ICONS, &windows::core::HSTRING::from(tr("Show connection icons")));
                 icons.set(widget, ID_CONNECTION_ICONS as u32, false, ui::glyph::WIFI);
+                let captions = with_app(|a| !a.captions_off).unwrap_or(true);
+                let _ = AppendMenuW(widget, MF_STRING | check(captions), ID_CAPTIONS, &windows::core::HSTRING::from(tr("Captions for devices of the same kind")));
                 let n = GetMenuItemCount(Some(menu));
                 let _ = AppendMenuW(menu, MF_STRING | MF_POPUP, widget.0 as usize, &windows::core::HSTRING::from(tr("Widget")));
                 icons.set(menu, n as u32, true, ui::glyph::VIEW);
@@ -8775,6 +8878,14 @@ unsafe fn show_menu(from: Option<HWND>) {
                 ID_CHARGE_ANIM => {
                     with_app(|a| a.set_look(target, None, |l| l.charge_anim = !l.charge_anim));
                 }
+                ID_CAPTIONS => {
+                    with_app(|a| {
+                        a.captions_off = !a.captions_off;
+                        save_dword("HideCaptions", a.captions_off as u32);
+                        a.paint();
+                        a.tick();
+                    });
+                }
                 ID_LEVEL_COLORS => {
                     with_app(|a| a.set_look(target, None, |l| l.level_colors = !l.level_colors));
                 }
@@ -8856,6 +8967,9 @@ unsafe fn show_menu(from: Option<HWND>) {
                 }
                 ID_BACKGROUND => {
                     with_app(|a| a.set_look(target, None, |l| l.background = !l.background));
+                }
+                ID_NETWORK_SPEED => {
+                    with_app(|a| a.set_look(target, None, |l| l.sources.net = !l.sources.net));
                 }
                 ID_SYSTEM_STATS => {
                     with_app(|a| a.set_look(target, None, |l| l.sources.loads = !l.sources.loads));
@@ -9615,6 +9729,7 @@ fn sensor_rows(mut readings: Vec<DeviceStatus>, order: &[String], ring: bool) ->
         let default = match s.kind {
             DeviceKind::Cpu => 0,
             DeviceKind::Memory => 1,
+            DeviceKind::Network => 3,
             _ => 2,
         };
         order.iter().position(|key| *key == s.key).unwrap_or(order.len() + default)
@@ -10664,10 +10779,10 @@ mod tests {
     #[test]
     fn a_look_keeps_its_switches_in_order() {
         let look = Look { compact: true, sources: Sources { loads: true, ..Default::default() }, ..Default::default() };
-        assert_eq!(look.switches(), [false, true, false, false, false, true, false, false, false, false, false]);
+        assert_eq!(look.switches(), [false, true, false, false, false, true, false, false, false, false, false, false]);
         assert_eq!(Look::from_switches(look.switches(), HashSet::new()), look);
         let look = Look { level_colors: true, show_bar: true, sources: Sources { gpu_temp: true, ..Default::default() }, ..Default::default() };
-        assert_eq!(look.switches(), [false, false, false, false, false, false, true, true, false, false, true]);
+        assert_eq!(look.switches(), [false, false, false, false, false, false, true, true, false, false, true, false]);
         assert_eq!(Look::from_switches(look.switches(), HashSet::new()), look);
     }
 
@@ -11134,14 +11249,14 @@ mod tests {
             assert!(top > 0 && top < 128); // a closed, faint ring
             assert!(p[0].second.is_none()); // with nothing filled
             assert_eq!(p[0].color, rgb(255, 255, 255));
-            let (_, _, text, _) = app.strip_fonts(1.0);
+            let (_, _, text, _, _) = app.strip_fonts(1.0);
             let q = mask("?", text, false);
             assert!(q.a.iter().any(|&a| a > 0));
             assert_eq!(p[1].m.a, q.a);
         }
         // A coarse level is shown instead of the "?".
         let p = pieces_of(&mut app, DeviceStatus { level_text: "Low".into(), ..speaker(-1) });
-        let (_, _, text, _) = app.strip_fonts(1.0);
+        let (_, _, text, _, _) = app.strip_fonts(1.0);
         assert_eq!(p[1].m.a, mask("Low", text, false).a);
         // The connection mark follows, as it follows a known level's ring.
         app.connection_icons = true;
@@ -11159,6 +11274,18 @@ mod tests {
             let (arc, _) = p[0].second.as_ref().unwrap();
             assert!(arc.a[14 * 28 + 25] > 128);
         }
+    }
+
+    #[test]
+    fn only_devices_sharing_a_kind_get_a_caption() {
+        let item = |d: DeviceStatus| Item { key: d.key.clone(), dev: Some(d), vis: Some(0), f: 1.0, p: 1.0 };
+        let named = |name: &str, kind| DeviceStatus { name: name.into(), kind, ..speaker(50) };
+        let items = [item(named("Viper V2", DeviceKind::Mouse)), item(named("Speaker", DeviceKind::Speaker)), item(named("Viper V3", DeviceKind::Mouse))];
+        let c = item_captions(&items);
+        assert_eq!((c.len(), c[&0].as_str(), c[&2].as_str()), (2, "V2", "V3"));
+        let icon = Mask { w: 4, h: 4, a: vec![255; 16] };
+        let m = captioned(&icon, &Mask { w: 2, h: 2, a: vec![9; 4] });
+        assert_eq!((m.w, m.h, m.a[0], m.a[15], m.a[5]), (4, 4, 255, 9, 0));
     }
 
     #[test]
@@ -11197,7 +11324,7 @@ mod tests {
         let mut app = App::default();
         let p = pieces_of(&mut app, speaker(-1));
         assert_eq!(p.len(), 2);
-        let (icons, _, text, _) = app.strip_fonts(1.0);
+        let (icons, _, text, _, _) = app.strip_fonts(1.0);
         assert_eq!(p[0].m.a, device_icon(&speaker(-1), icons, false).a);
         assert_eq!(p[1].m.a, mask("?", text, false).a);
     }
