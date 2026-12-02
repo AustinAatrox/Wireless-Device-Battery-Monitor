@@ -13,7 +13,9 @@
 //!
 //! LN is 1B in a fresh answer. While the headset does not answer (switched off, or asleep after
 //! its idle timer; the two look the same), the dongle hands back its last copy with LN 01 and
-//! stale values, which is not a reading: the headset shows asleep.
+//! stale values, which is not a reading. The same copy can come back while the headset is on when
+//! another app asks at the same moment, so a read is tried a few times, and the headset shows
+//! asleep only when every try gives the copy.
 //!
 //! The headset only reports its cell voltage. The level uses the steps Armoury Crate uses for this
 //! headset, with other limits while charging, since the charger raises the voltage. On battery: up
@@ -96,13 +98,27 @@ pub fn hold(last: Option<i32>, now: i32, charging: bool) -> i32 {
 /// The held level per product, while its dongle stays plugged in.
 static HELD: Mutex<Option<HashMap<u16, i32>>> = Mutex::new(None);
 
+/// Attempts per read. The dongle keeps one answer: when Armoury Crate (or another reader) asks at
+/// the same moment, ours can come back as the stale copy although the headset is on (seen here
+/// while charging, with three readers), so the request is sent again (as blackshark_v3x does). Only
+/// a stale copy every time means the headset is off or asleep.
+const TRIES: usize = 4;
+
 fn read(c: &HidColl) -> Option<Reply> {
     let d = HidDev::open_feature_only(c).or_else(|| HidDev::open(c))?;
-    if !d.set_feature(&request()) {
-        return None;
+    let mut stale = false;
+    for _ in 0..TRIES {
+        if !d.set_feature(&request()) {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(WAIT_MS));
+        match d.get_feature(REPORT).as_deref().and_then(decode) {
+            Some(Reply::Fresh(st)) => return Some(Reply::Fresh(st)),
+            Some(Reply::Stale) => stale = true,
+            None => {}
+        }
     }
-    std::thread::sleep(std::time::Duration::from_millis(WAIT_MS));
-    decode(&d.get_feature(REPORT)?)
+    stale.then_some(Reply::Stale)
 }
 
 pub fn poll(ctx: &mut PollContext) {
