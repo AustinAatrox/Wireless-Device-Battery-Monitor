@@ -633,6 +633,7 @@ pub fn poll_hardware(ids: &[(u16, u16)]) -> Vec<DeviceStatus> {
     drivers::hyperx_cloud2::poll(&mut ctx);
     drivers::rawm::poll(&mut ctx);
     drivers::rapoo::poll_quick(&mut ctx); // short listen; the full read waits for report 07, and the VT3SE is asked briefly
+    drivers::rapoo_v700::poll_quick(&mut ctx);
     drivers::ninjutso::poll(&mut ctx);
     drivers::jabra::poll(&mut ctx);
     drivers::jbl_quantum800::poll(&mut ctx);
@@ -878,6 +879,7 @@ fn poll_with(colls: Vec<HidColl>) -> Vec<DeviceStatus> {
     drivers::hyperx_cloud2::poll(&mut ctx);
     drivers::rawm::poll(&mut ctx);
     drivers::rapoo::poll(&mut ctx);
+    drivers::rapoo_v700::poll(&mut ctx);
     drivers::ninjutso::poll(&mut ctx);
     drivers::jabra::poll(&mut ctx);
     drivers::jbl_quantum800::poll(&mut ctx);
