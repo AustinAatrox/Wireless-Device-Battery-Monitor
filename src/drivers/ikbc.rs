@@ -21,9 +21,11 @@ const VID: u16 = 0x1A81;
 const PID: u16 = 0x1202;
 const REPORT: u8 = 0x06;
 
-/// The level, or None when the report is not a battery answer.
+/// The level, or None when the report is not a battery answer. Readings a little above 100 happen
+/// with batteries just inserted (the keyboard measures them without load while it is idle), and
+/// are shown as 100; above 127 (the 7-bit level domain) the report is taken as garbage.
 pub fn parse(r: &[u8]) -> Option<u8> {
-    (r.len() == 8 && (1..=100).contains(&r[7])).then_some(r[7])
+    (r.len() == 8 && (1..=127).contains(&r[7])).then(|| r[7].min(100))
 }
 
 fn read(c: &HidColl) -> Option<i32> {
@@ -58,8 +60,10 @@ mod tests {
     fn battery_replies() {
         assert_eq!(parse(&[0, 0, 0, 0, 0, 0, 0, 70]), Some(70));
         assert_eq!(parse(&[0, 0, 0, 0, 0, 0, 0, 100]), Some(100));
+        assert_eq!(parse(&[0, 0, 0, 0, 0, 0, 0, 102]), Some(100)); // over the ceiling: shown full
+        assert_eq!(parse(&[0, 0, 0, 0, 0, 0, 0, 127]), Some(100));
         assert_eq!(parse(&[0, 0, 0, 0, 0, 0, 0, 0]), None); // no level
-        assert_eq!(parse(&[0, 0, 0, 0, 0, 0, 0, 101]), None); // out of range
+        assert_eq!(parse(&[0, 0, 0, 0, 0, 0, 0, 128]), None); // garbage
         assert_eq!(parse(&[0, 0, 0, 0, 0, 0, 0, 70, 0]), None); // a longer report
     }
 }
