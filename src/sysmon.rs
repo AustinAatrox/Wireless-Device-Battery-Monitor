@@ -7,6 +7,7 @@
 //!  * GPU load: the engines' running times from the graphics kernel (D3DKMTQueryStatistics), the
 //!    figures Task Manager shows, for any maker's card.
 //!  * GPU temperature: NVML, from the NVIDIA driver;
+//!  * CPU temperature: from a monitoring tool that is running (cputemp.rs);
 //!  * network speed: the byte counters of the network cards (`GetIfTable2`) between two reads.
 //!
 //! A background thread reads the sensors every INTERVAL_MS and posts them to the taskbar window,
@@ -48,11 +49,12 @@ pub const INTERVAL_MS: u64 = 2000;
 pub const LOG_LEN: usize = (5 * 60 * 1000 / INTERVAL_MS) as usize;
 /// From this temperature (°C) on, the reading is drawn in the warning colour.
 pub const HOT_C: i32 = 80;
+pub const CPU_TEMPERATURE_LABEL: &str = n_("CPU temperature");
 pub const GPU_TEMPERATURE_LABEL: &str = n_("GPU temperature");
 
 /// The window the readings go to and the message they arrive as (set once at start-up).
 static TARGET: Mutex<Option<(WindowTarget, u32)>> = Mutex::new(None);
-static ENABLED: Mutex<Sources> = Mutex::new(Sources { loads: false, gpu_temp: false, net: false });
+static ENABLED: Mutex<Sources> = Mutex::new(Sources { loads: false, cpu_temp: false, gpu_temp: false, net: false });
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// Remembers where the readings go. Call once at start-up.
@@ -71,6 +73,7 @@ pub struct Sensor {
 impl Sensor {
     pub fn default_name(&self) -> String {
         match (self.status.kind, self.status.temp) {
+            (DeviceKind::Cpu, Some(_)) => tr(CPU_TEMPERATURE_LABEL),
             (DeviceKind::Gpu, Some(_)) => tr(GPU_TEMPERATURE_LABEL),
             (kind, _) => kind.label_en().to_string(),
         }
@@ -80,13 +83,14 @@ impl Sensor {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Sources {
     pub loads: bool,
+    pub cpu_temp: bool,
     pub gpu_temp: bool,
     pub net: bool,
 }
 
 impl Sources {
     pub fn any(self) -> bool {
-        self.loads || self.gpu_temp || self.net
+        self.loads || self.cpu_temp || self.gpu_temp || self.net
     }
 }
 
@@ -159,6 +163,9 @@ fn read_loop(target: WindowTarget, msg: u32) {
             cpu_prev = None;
         }
 
+        if sources.cpu_temp {
+            items.extend(temperature_sensor(DeviceKind::Cpu, crate::cputemp::read()));
+        }
         if track_gpu {
             items.extend(temperature_sensor(DeviceKind::Gpu, gpu_temp.sample(&active)));
         }
@@ -180,6 +187,7 @@ fn sensor(key: &str, kind: DeviceKind, percent: i32) -> DeviceStatus {
 /// The separate history key of each temperature source, including when the taskbar combines it with load.
 pub fn temperature_key(kind: DeviceKind) -> Option<&'static str> {
     match kind {
+        DeviceKind::Cpu => Some("sys:cpu-temp"),
         DeviceKind::Gpu => Some("sys:gpu-temp"),
         _ => None,
     }

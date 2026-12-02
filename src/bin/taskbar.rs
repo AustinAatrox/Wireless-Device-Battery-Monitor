@@ -20,7 +20,7 @@ use batteryhub::device::{DpiState, Missing, TemperatureUnit};
 use batteryhub::i18n::{n_, tr, trf};
 use batteryhub::settings;
 use batteryhub::stats::fmt_hours;
-use batteryhub::sysmon::{GPU_TEMPERATURE_LABEL, Sensor, Sources};
+use batteryhub::sysmon::{CPU_TEMPERATURE_LABEL, GPU_TEMPERATURE_LABEL, Sensor, Sources};
 use batteryhub::ui::{self, rgb, split};
 use batteryhub::{DeviceKind, DeviceStatus};
 use windows::Win32::Foundation::{COLORREF, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
@@ -318,6 +318,7 @@ const ID_VERSIONS: usize = 11;
 const ID_DASHBOARD: usize = 12;
 const ID_COMPACT: usize = 13;
 const ID_SYSTEM_STATS: usize = 14;
+const ID_CPU_TEMPERATURE: usize = 15;
 const ID_GPU_TEMPERATURE: usize = 16;
 const ID_TEMPERATURE_CELSIUS: usize = 17;
 const ID_TEMPERATURE_FAHRENHEIT: usize = 18;
@@ -363,6 +364,10 @@ const ID_SHOW_BAR: usize = 224;
 const ID_SHOW_PERCENT: usize = 225;
 const ID_CAPTIONS: usize = 226;
 const ID_NETWORK_SPEED: usize = 227;
+const ID_TEMPERATURE_TEXT: usize = 228;
+/// "Turn red from": the temperatures offered (°C), -1 = never. Menu ids from ID_HOT_FIRST on.
+const HOT_CHOICES: [i32; 8] = [-1, 60, 65, 70, 75, 80, 85, 90];
+const ID_HOT_FIRST: usize = 240;
 const TEXT_SIZES: [(u32, &str); 5] = [
     (12, n_("Small (12 px)")),
     (13, n_("Normal (13 px)")),
@@ -574,6 +579,10 @@ struct App {
     show_bar: bool,
     /// "Captions for devices of the same kind" turned off.
     captions_off: bool,
+    /// "Show the temperature beside the ring" turned off.
+    temp_text_off: bool,
+    /// "Turn red from" (°C): 0 = the usual `HOT_C`, -1 = never.
+    hot_from: i32,
     /// Strip percentage text size in logical pixels; 0 = `TEXT_SIZE_DEFAULT`.
     text_size: u32,
     /// Bold strip percentage text.
@@ -890,9 +899,9 @@ struct Look {
 }
 
 /// The registry names of a look's switches.
-const LOOK_VALUES: [&str; 12] = [
+const LOOK_VALUES: [&str; 13] = [
     "WidgetStyle", "CompactWidget", "WidgetBackground", "ConnectionIcons", "ChargingAnimation", "SystemStats", "LevelColors", "GpuTemperature",
-    "HidePercent", "RingPercent", "ShowBar", "NetworkSpeed",
+    "HidePercent", "RingPercent", "ShowBar", "NetworkSpeed", "CpuTemperature",
 ];
 
 impl Look {
@@ -901,7 +910,7 @@ impl Look {
         if self.ring { self.ring_percent } else { !self.percent_off }
     }
 
-    fn switches(&self) -> [bool; 12] {
+    fn switches(&self) -> [bool; 13] {
         [
             self.ring,
             self.compact,
@@ -915,19 +924,21 @@ impl Look {
             self.ring_percent,
             self.show_bar,
             self.sources.net,
+            self.sources.cpu_temp,
         ]
     }
 
     fn from_switches(
-        [ring, compact, background, badges, charge_anim, loads, level_colors, gpu_temp, percent_off, ring_percent, show_bar, net]: [bool; 12],
+        [ring, compact, background, badges, charge_anim, loads, level_colors, gpu_temp, percent_off, ring_percent, show_bar, net, cpu_temp]: [bool; 13],
         hidden: HashSet<String>,
     ) -> Look {
-        let sources = Sources { loads, gpu_temp, net };
+        let sources = Sources { loads, cpu_temp, gpu_temp, net };
         Look { ring, compact, background, badges, charge_anim, sources, level_colors, percent_off, ring_percent, show_bar, hidden }
     }
 
     fn sensor_enabled(&self, status: &DeviceStatus) -> bool {
         match (status.kind, status.temp) {
+            (DeviceKind::Cpu, Some(_)) => self.sources.cpu_temp,
             (DeviceKind::Gpu, Some(_)) => self.sources.gpu_temp,
             (DeviceKind::Network, _) => self.sources.net,
             _ => self.sources.loads,
@@ -1967,6 +1978,16 @@ fn speed_mask(reading: &str, vertical: bool, font: HFONT, light: bool) -> Mask {
     stack_masks(&line(down), &line(up), 2)
 }
 
+/// The icon of a temperature on its own: a thermometer over "CPU" or "GPU", so the two are told
+/// apart at a glance. As tall as the strip's glyphs.
+fn temperature_icon(kind: DeviceKind, font: HFONT, caption: HFONT, light: bool) -> Mask {
+    let tall = mask(&DeviceKind::Mouse.glyph().to_string(), font, light).h.max(8);
+    let name = mask(kind.label_en(), caption, light);
+    let n = (tall + 4 - name.h).max(8);
+    let thermometer = Mask { w: n, h: n, a: batteryhub::sysmon::icon(kind, true, n) };
+    stack_masks(&thermometer, &name, 1)
+}
+
 /// A battery bar with rounded ends.
 fn bar_mask(w: i32, h: i32) -> Mask {
     let (w, h) = (w.max(1), h.max(1));
@@ -2503,6 +2524,7 @@ impl App {
             for &(bar, _) in self.mirrors.iter().chain(self.parked.iter()) {
                 let other = self.look_for_bar(bar).sources;
                 sources.loads |= other.loads;
+                sources.cpu_temp |= other.cpu_temp;
                 sources.gpu_temp |= other.gpu_temp;
                 sources.net |= other.net;
             }
@@ -2863,23 +2885,26 @@ impl App {
             if self.ring && d.percent < 0 && let Some(celsius) = d.temp {
                 // A temperature in ring style: a ring of its own, filled from 0 to 100 °C, and the
                 // reading beside it (the load of the same processor has its own ring).
-                let hot = celsius >= batteryhub::sysmon::HOT_C;
+                let hot = self.hot(celsius);
                 let color = if hot { red } else { own };
                 let (dpx, thick) = (px(28.0), (2.5 * s).max(2.0));
-                let icon = device_icon(d, ring_font, light);
+                let icon = temperature_icon(d.kind, ring_font, caption_font, light);
                 let (base, arc) = ring_masks_with(&icon, dpx, thick, celsius.clamp(0, 100) as f32 / 100.0, 0.0, 1.0);
                 let mut p = Piece::new(Some(i), base, icon_tint(hot), alpha, px(4.0));
                 p.second = Some((arc, color));
                 p.glow = glow;
                 pieces.push(p);
-                let label = self.temperature_unit.display(f64::from(celsius));
-                let reading = sensor_mask(self.level_mask(&d.key, &label, celsius, text, light), &label, text, light);
-                pieces.push(Piece::new(Some(i), reading, color, alpha, 0));
+                if !self.temp_text_off {
+                    let label = self.temperature_unit.display(f64::from(celsius));
+                    let reading = sensor_mask(self.level_mask(&d.key, &label, celsius, text, light), &label, text, light);
+                    pieces.push(Piece::new(Some(i), reading, color, alpha, 0));
+                }
                 continue;
             }
             if let Some(celsius) = d.temp {
                 let mut icon_piece = match custom_piece(Some(i), kept.icon.as_deref(), px(24.0), icon_tint(low), alpha, px(5.0)) {
                     Some(p) => p,
+                    None if d.percent < 0 => Piece::new(Some(i), temperature_icon(d.kind, icons, caption_font, light), icon_tint(low), alpha, px(5.0)),
                     None => Piece::new(Some(i), device_icon(d, icons, light), icon_tint(low), alpha, px(5.0)),
                 };
                 icon_piece.glow = glow;
@@ -2887,7 +2912,7 @@ impl App {
                 let key = format!("{}/T", d.key);
                 let label = self.temperature_unit.display(f64::from(celsius));
                 let temperature = sensor_mask(self.level_mask(&key, &label, celsius, text, light), &label, text, light);
-                let color = tint(celsius >= batteryhub::sysmon::HOT_C);
+                let color = tint(self.hot(celsius));
                 if d.percent >= 0 {
                     let label = format!("{}%", d.percent);
                     let load = sensor_mask(self.level_mask(&d.key, &label, d.percent, text, light), &label, text, light);
@@ -3625,6 +3650,18 @@ impl App {
         self.apply_look(look);
         draw(self);
         self.apply_look(&main);
+    }
+
+    /// A temperature drawn in the warning colour ("Turn red from").
+    fn hot(&self, celsius: i32) -> bool {
+        let from = if self.hot_from == 0 { batteryhub::sysmon::HOT_C } else { self.hot_from };
+        from > 0 && celsius >= from
+    }
+
+    fn repaint_temperatures(&mut self) {
+        self.card_cache = Default::default();
+        self.paint();
+        self.tick();
     }
 
     fn set_text_style(&mut self, size: u32, bold: bool) {
@@ -5328,7 +5365,7 @@ impl App {
         }
         if let Some(celsius) = d.temp {
             let temperature = mask(&self.temperature_unit.display(f64::from(celsius)), big_f, light);
-            let color = if celsius >= batteryhub::sysmon::HOT_C { ui::low_color(light) } else { fg };
+            let color = if self.hot(celsius) { ui::low_color(light) } else { fg };
             cv.draw(&temperature, reading_x, y, color, 255);
         }
         y += px(40.0);
@@ -7506,7 +7543,9 @@ impl App {
         settings::ORDER_LOCKED.store(self.lock_order, std::sync::atomic::Ordering::Relaxed);
         self.hide_empty = batteryhub::util::reg_get_dword(SETTINGS_KEY, "HideWhenEmpty").unwrap_or(0) != 0;
         let enabled = |name| batteryhub::util::reg_get_dword(SETTINGS_KEY, name).unwrap_or(0) != 0;
-        self.sensor_sources = Sources { loads: enabled("SystemStats"), gpu_temp: enabled("GpuTemperature"), net: enabled("NetworkSpeed") };
+        self.sensor_sources = Sources { loads: enabled("SystemStats"), cpu_temp: enabled("CpuTemperature"), gpu_temp: enabled("GpuTemperature"), net: enabled("NetworkSpeed") };
+        self.temp_text_off = batteryhub::util::reg_get_dword(SETTINGS_KEY, "HideTemperatureText").unwrap_or(0) != 0;
+        self.hot_from = batteryhub::util::reg_get_dword(SETTINGS_KEY, "HotTemperature").map_or(0, |v| v as i32);
         self.temperature_unit = settings::temperature_unit(SETTINGS_KEY);
         self.offset_y = batteryhub::util::reg_get_dword(SETTINGS_KEY, "TaskbarOffsetY").unwrap_or(0) as i32;
         self.background = batteryhub::util::reg_get_dword(SETTINGS_KEY, "WidgetBackground").unwrap_or(0) != 0;
@@ -8480,9 +8519,25 @@ unsafe fn show_menu(from: Option<HWND>) {
                 icons.set(widget, ID_NETWORK_SPEED as u32, false, ui::glyph::WIFI);
                 if let Ok(sub) = CreatePopupMenu() {
                     ui::MenuIcons::check_or_icon(sub);
-                    for (id, label, on) in [(ID_GPU_TEMPERATURE, GPU_TEMPERATURE_LABEL, look.sources.gpu_temp)] {
+                    for (id, label, on) in [
+                        (ID_CPU_TEMPERATURE, CPU_TEMPERATURE_LABEL, look.sources.cpu_temp),
+                        (ID_GPU_TEMPERATURE, GPU_TEMPERATURE_LABEL, look.sources.gpu_temp),
+                    ] {
                         let _ = AppendMenuW(sub, MF_STRING | check(on), id, &windows::core::HSTRING::from(tr(label)));
                         icons.set(sub, id as u32, false, ui::glyph::CHIP);
+                    }
+                    let _ = AppendMenuW(sub, MF_STRING | MF_GRAYED, 0, &windows::core::HSTRING::from(tr("CPU: needs Core Temp, HWiNFO or MSI Afterburner running")));
+                    let _ = AppendMenuW(sub, MF_SEPARATOR, 0, windows::core::PCWSTR::null());
+                    let (text_off, hot_from, units) = with_app(|a| (a.temp_text_off, a.hot_from, a.temperature_unit)).unwrap_or_default();
+                    let usable = if look.ring { MF_ENABLED } else { MF_GRAYED };
+                    let _ = AppendMenuW(sub, MF_STRING | check(!text_off) | usable, ID_TEMPERATURE_TEXT, &windows::core::HSTRING::from(tr("Show the temperature beside the ring")));
+                    if let Ok(levels) = CreatePopupMenu() {
+                        let chosen = if hot_from == 0 { batteryhub::sysmon::HOT_C } else { hot_from };
+                        for (n, t) in HOT_CHOICES.into_iter().enumerate() {
+                            let label = if t < 0 { tr("Never") } else { units.display(f64::from(t)) };
+                            let _ = AppendMenuW(levels, MF_STRING | check(t == chosen), ID_HOT_FIRST + n, &windows::core::HSTRING::from(label));
+                        }
+                        let _ = AppendMenuW(sub, MF_STRING | MF_POPUP, levels.0 as usize, &windows::core::HSTRING::from(tr("Turn red from")));
                     }
                     let _ = AppendMenuW(sub, MF_SEPARATOR, 0, windows::core::PCWSTR::null());
                     for (id, unit) in [(ID_TEMPERATURE_CELSIUS, TemperatureUnit::Celsius), (ID_TEMPERATURE_FAHRENHEIT, TemperatureUnit::Fahrenheit)] {
@@ -8974,8 +9029,25 @@ unsafe fn show_menu(from: Option<HWND>) {
                 ID_SYSTEM_STATS => {
                     with_app(|a| a.set_look(target, None, |l| l.sources.loads = !l.sources.loads));
                 }
+                ID_CPU_TEMPERATURE => {
+                    with_app(|a| a.set_look(target, None, |l| l.sources.cpu_temp = !l.sources.cpu_temp));
+                }
                 ID_GPU_TEMPERATURE => {
                     with_app(|a| a.set_look(target, None, |l| l.sources.gpu_temp = !l.sources.gpu_temp));
+                }
+                ID_TEMPERATURE_TEXT => {
+                    with_app(|a| {
+                        a.temp_text_off = !a.temp_text_off;
+                        save_dword("HideTemperatureText", a.temp_text_off as u32);
+                        a.repaint_temperatures();
+                    });
+                }
+                id if (ID_HOT_FIRST..ID_HOT_FIRST + HOT_CHOICES.len()).contains(&id) => {
+                    with_app(|a| {
+                        a.hot_from = HOT_CHOICES[id - ID_HOT_FIRST];
+                        save_dword("HotTemperature", a.hot_from as u32);
+                        a.repaint_temperatures();
+                    });
                 }
                 id @ (ID_TEMPERATURE_CELSIUS | ID_TEMPERATURE_FAHRENHEIT) => {
                     let unit = if id == ID_TEMPERATURE_FAHRENHEIT { TemperatureUnit::Fahrenheit } else { TemperatureUnit::Celsius };
@@ -10779,10 +10851,10 @@ mod tests {
     #[test]
     fn a_look_keeps_its_switches_in_order() {
         let look = Look { compact: true, sources: Sources { loads: true, ..Default::default() }, ..Default::default() };
-        assert_eq!(look.switches(), [false, true, false, false, false, true, false, false, false, false, false, false]);
+        assert_eq!(look.switches(), [false, true, false, false, false, true, false, false, false, false, false, false, false]);
         assert_eq!(Look::from_switches(look.switches(), HashSet::new()), look);
         let look = Look { level_colors: true, show_bar: true, sources: Sources { gpu_temp: true, ..Default::default() }, ..Default::default() };
-        assert_eq!(look.switches(), [false, false, false, false, false, false, true, true, false, false, true, false]);
+        assert_eq!(look.switches(), [false, false, false, false, false, false, true, true, false, false, true, false, false]);
         assert_eq!(Look::from_switches(look.switches(), HashSet::new()), look);
     }
 
@@ -11274,6 +11346,24 @@ mod tests {
             let (arc, _) = p[0].second.as_ref().unwrap();
             assert!(arc.a[14 * 28 + 25] > 128);
         }
+    }
+
+    #[test]
+    fn temperatures_of_cpu_and_gpu_look_apart_and_turn_red_where_chosen() {
+        let mut app = App::default();
+        app.ensure_fonts();
+        let (icons, _, _, _, caption) = app.strip_fonts(1.0);
+        assert!(temperature_icon(DeviceKind::Cpu, icons, caption, false).a != temperature_icon(DeviceKind::Gpu, icons, caption, false).a);
+        assert!(app.hot(80) && !app.hot(79));
+        app.hot_from = 60;
+        assert!(app.hot(60) && !app.hot(59));
+        app.hot_from = -1;
+        assert!(!app.hot(120));
+        let cpu = DeviceStatus { key: "sys:cpu-temp".into(), kind: DeviceKind::Cpu, percent: -1, temp: Some(70), ..Default::default() };
+        app.ring = true;
+        assert_eq!(pieces_of(&mut app, cpu.clone()).len(), 2);
+        app.temp_text_off = true;
+        assert_eq!(pieces_of(&mut app, cpu).len(), 1);
     }
 
     #[test]
