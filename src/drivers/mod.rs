@@ -132,6 +132,7 @@ pub mod royal_kludge;
 pub mod rog_azoth;
 pub mod rog_omni;
 pub mod rog_pelta;
+pub mod rog_strix_go;
 pub mod rongyuan;
 pub mod sdi;
 pub mod semico;
