@@ -123,6 +123,7 @@ pub mod pslink;
 pub mod pulsar;
 pub mod raigor;
 pub mod rapoo;
+pub mod rapoo_v700;
 pub mod rawm;
 pub mod razer;
 pub mod razer_blackshark_ps;
