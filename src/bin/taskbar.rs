@@ -355,6 +355,10 @@ const ID_CONNECTION_ICONS: usize = 216;
 const ID_LEVEL_COLORS: usize = 218;
 /// "PlayStation battery over Bluetooth": off unless chosen (drivers/playstation.rs, #906).
 const ID_PS_BLUETOOTH: usize = 219;
+const ID_SOUND_TOGGLE: usize = 220;
+const ID_SOUND_IMPORT: usize = 221;
+const ID_SOUND_TEST: usize = 222;
+const ID_SOUND_RESET: usize = 223;
 
 /// Widget positions (registry WidgetLeft): next to the clock, at the left end, right after the
 /// taskbar icons, right before them (centred icons), or where it was put with the mouse.
@@ -459,6 +463,10 @@ fn dashboard_open() -> bool {
 
 fn history_path() -> std::path::PathBuf {
     batteryhub::history::History::path(EDITION)
+}
+
+fn voice_data_dir() -> std::path::PathBuf {
+    batteryhub::util::data_dir(EDITION)
 }
 
 /// A notification-area icon to show: device key, text in the icon, colour, level, tooltip.
@@ -747,6 +755,8 @@ struct App {
     low_battery: alerts::Notifications,
     low_queue: VecDeque<String>,
     vibrations: alerts::Vibrations,
+    voice_alerts: alerts::VoiceAlerts,
+    voice_enabled: bool,
     alerts_suspended: bool,
     poll_alerts_valid: bool,
     /// Icon of the low-battery notification while it is shown.
@@ -6495,6 +6505,9 @@ impl App {
                 if self.low_battery.check(&s, prefs) && !self.low_queue.contains(&s.key) {
                     self.low_queue.push_back(s.key.clone());
                 }
+                if self.voice_enabled && self.voice_alerts.observe(&s).is_some() {
+                    alerts::play_low_battery_sound(&voice_data_dir());
+                }
                 self.vibrations.read(&s, prefs, now);
             }
             self.devices.insert(s.key.clone(), Tracked { status: s, seen: now, reported });
@@ -7271,6 +7284,7 @@ impl App {
         self.level_colors = batteryhub::util::reg_get_dword(SETTINGS_KEY, "LevelColors").unwrap_or(0) != 0;
         self.ring = batteryhub::util::reg_get_dword(SETTINGS_KEY, "WidgetStyle").unwrap_or(0) == 1;
         self.connection_icons = batteryhub::util::reg_get_dword(SETTINGS_KEY, "ConnectionIcons").unwrap_or(0) != 0;
+        self.voice_enabled = batteryhub::util::reg_get_dword(SETTINGS_KEY, "LowBatterySound").unwrap_or(0) != 0;
         settings::ORDER_LOCKED.store(self.lock_order, std::sync::atomic::Ordering::Relaxed);
         self.hide_empty = batteryhub::util::reg_get_dword(SETTINGS_KEY, "HideWhenEmpty").unwrap_or(0) != 0;
         let enabled = |name| batteryhub::util::reg_get_dword(SETTINGS_KEY, name).unwrap_or(0) != 0;
@@ -8074,6 +8088,33 @@ unsafe fn choose_icon(owner: HWND) -> Option<String> {
     (!path.is_empty()).then_some(path)
 }
 
+/// Windows' file dialog for selecting a low-battery alert `.wav` file; None when cancelled.
+unsafe fn choose_sound(owner: HWND) -> Option<String> {
+    use windows::core::{PCWSTR, PWSTR};
+    use windows::Win32::UI::Controls::Dialogs::{
+        GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    };
+    let filter: Vec<u16> = "Wave audio (*.wav)\0*.wav\0All files\0*.*\0\0".encode_utf16().collect();
+    let title: Vec<u16> = tr("Import sound file (.wav)...").encode_utf16().chain(Some(0)).collect();
+    let mut file = vec![0u16; 32768];
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: owner,
+        lpstrFilter: PCWSTR::from_raw(filter.as_ptr()),
+        lpstrFile: PWSTR::from_raw(file.as_mut_ptr()),
+        nMaxFile: file.len() as u32,
+        lpstrTitle: PCWSTR::from_raw(title.as_ptr()),
+        Flags: OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+        ..Default::default()
+    };
+    if !unsafe { GetOpenFileNameW(&mut ofn) }.as_bool() {
+        return None;
+    }
+    let n = file.iter().position(|&c| c == 0).unwrap_or(file.len());
+    let path = String::from_utf16_lossy(&file[..n]);
+    (!path.is_empty()).then_some(path)
+}
+
 /// The right-click menu of one DPI chip: just "Modify DPI". True when it was chosen.
 unsafe fn show_dpi_menu(owner: HWND) -> bool {
     unsafe {
@@ -8135,8 +8176,8 @@ unsafe fn show_menu(from: Option<HWND>) {
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, windows::core::PCWSTR::null());
             let check = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
             // Look of the widget: plate behind it, position, and which monitors show it.
-            let (choice, icons_mode, hide_empty, vertical_bar, look) =
-                with_app(|a| (a.choice.clone(), a.icons_mode, a.hide_empty, a.vertical, a.look_for_bar(a.bar_of(a.menu_on)))).unwrap_or_default();
+            let (choice, icons_mode, hide_empty, vertical_bar, look, voice_enabled) =
+                with_app(|a| (a.choice.clone(), a.icons_mode, a.hide_empty, a.vertical, a.look_for_bar(a.bar_of(a.menu_on)), a.voice_enabled)).unwrap_or_default();
             let (background, compact) = (look.background, look.compact);
             // The settings of the widget the menu was opened on (its own with "Mirror other widgets" off).
             let (target, lay, mirroring, lock_order) =
@@ -8369,6 +8410,28 @@ unsafe fn show_menu(from: Option<HWND>) {
                     &windows::core::HSTRING::from(tr("PlayStation battery over Bluetooth (some games then ignore the controller)")),
                 );
                 icons.set(settings_menu, ID_PS_BLUETOOTH as u32, false, ui::glyph::WIFI);
+                if let Ok(sub) = CreatePopupMenu() {
+                    ui::MenuIcons::check_or_icon(sub);
+                    let _ = AppendMenuW(sub, MF_STRING | check(voice_enabled), ID_SOUND_TOGGLE, &windows::core::HSTRING::from(tr("Enable (20% / 10%)")));
+                    let _ = AppendMenuW(sub, MF_SEPARATOR, 0, windows::core::PCWSTR::null());
+                    let data_dir = voice_data_dir();
+                    let has_custom = alerts::custom_sound_path(&data_dir).is_file();
+                    let current_label = if has_custom {
+                        let name = batteryhub::util::reg_get_string(SETTINGS_KEY, "LowBatterySoundName")
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| "low-battery.wav".into());
+                        trf("Current: {name}", &[("name", &name)])
+                    } else {
+                        tr("Current: Windows default sound")
+                    };
+                    let _ = AppendMenuW(sub, MF_STRING | MF_GRAYED, 0, &windows::core::HSTRING::from(current_label));
+                    let _ = AppendMenuW(sub, MF_STRING, ID_SOUND_IMPORT, &windows::core::HSTRING::from(tr("Import sound file (.wav)...")));
+                    let _ = AppendMenuW(sub, MF_STRING, ID_SOUND_TEST, &windows::core::HSTRING::from(tr("Test sound")));
+                    let _ = AppendMenuW(sub, MF_STRING | if has_custom { MF_ENABLED } else { MF_GRAYED }, ID_SOUND_RESET, &windows::core::HSTRING::from(tr("Reset to Windows default")));
+                    let n = GetMenuItemCount(Some(settings_menu));
+                    let _ = AppendMenuW(settings_menu, MF_STRING | MF_POPUP, sub.0 as usize, &windows::core::HSTRING::from(tr("Low-battery sound")));
+                    icons.set(settings_menu, n as u32, true, ui::glyph::BELL);
+                }
                 let _ = AppendMenuW(settings_menu, MF_SEPARATOR, 0, windows::core::PCWSTR::null());
                 // Language: Windows' language, every built-in and user language, and a new one.
                 if let Ok(sub) = CreatePopupMenu() {
@@ -8748,6 +8811,40 @@ unsafe fn show_menu(from: Option<HWND>) {
                 ID_PS_BLUETOOTH => {
                     save_dword(batteryhub::drivers::playstation::BT_FULL_VALUE, !ps_bluetooth() as u32);
                     with_app(|a| a.start_poll());
+                }
+                ID_SOUND_TOGGLE => {
+                    let on = with_app(|a| {
+                        a.voice_enabled = !a.voice_enabled;
+                        if !a.voice_enabled {
+                            a.voice_alerts = alerts::VoiceAlerts::default();
+                        }
+                        a.voice_enabled
+                    })
+                    .unwrap_or(false);
+                    save_dword("LowBatterySound", on as u32);
+                }
+                ID_SOUND_IMPORT => {
+                    if let Some(path) = choose_sound(main) {
+                        match alerts::import_low_battery_sound(std::path::Path::new(&path), &voice_data_dir()) {
+                            Ok(name) => {
+                                batteryhub::util::reg_set_string(SETTINGS_KEY, "LowBatterySoundName", &name);
+                                alerts::play_low_battery_sound(&voice_data_dir());
+                            }
+                            Err(_) => {
+                                let msg = windows::core::HSTRING::from(tr("Could not import the sound file. Choose a valid .wav file."));
+                                let cap = windows::core::HSTRING::from(tr("Low-battery sound"));
+                                let _ = MessageBoxW(Some(main), &msg, &cap, MB_OK | MB_ICONWARNING);
+                            }
+                        }
+                    }
+                }
+                ID_SOUND_TEST => {
+                    alerts::play_low_battery_sound(&voice_data_dir());
+                }
+                ID_SOUND_RESET => {
+                    if alerts::reset_low_battery_sound(&voice_data_dir()).is_ok() {
+                        batteryhub::util::reg_delete_value(SETTINGS_KEY, "LowBatterySoundName");
+                    }
                 }
                 id if (ID_INTERVAL_BASE..ID_INTERVAL_BASE + INTERVALS.len()).contains(&id) => {
                     let minutes = INTERVALS[id - ID_INTERVAL_BASE].0;
