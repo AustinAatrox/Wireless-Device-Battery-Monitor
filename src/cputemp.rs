@@ -1,8 +1,8 @@
 //! The processor's temperature, as another program measured it.
 //!
 //! Windows has none for most desktop boards: it sits in the processor's own registers, which only a
-//! kernel driver can read. BatteryHub installs no driver; it reads what a monitoring tool that has
-//! one publishes in shared memory, while that tool runs:
+//! kernel driver can read. It comes from BatteryHub's own helper where the user allowed one (see
+//! `cpuhelper.rs`), else from what a monitoring tool publishes in shared memory while it runs:
 //!  * Core Temp (`CoreTempMappingObjectEx`; layout as in Rainmeter's Core Temp plugin);
 //!  * HWiNFO with "Shared Memory Support" on (`Global\HWiNFO_SENS_SM2`; layout as in nwinfo);
 //!  * MSI Afterburner with the CPU temperature monitored (`MAHMSharedMemory`, source id 0x80).
@@ -22,8 +22,9 @@ const STALE_SECS: i64 = 30;
 /// The processor temperature in °C from the first tool that offers one.
 pub fn read() -> Option<i32> {
     let now = crate::history::now_secs() as i64;
-    copy(w!("CoreTempMappingObjectEx"))
-        .and_then(|m| core_temp(&m))
+    copy(crate::cpuhelper::MAP_NAME)
+        .and_then(|m| own(&m, now))
+        .or_else(|| copy(w!("CoreTempMappingObjectEx")).and_then(|m| core_temp(&m)))
         .or_else(|| copy(w!("Global\\HWiNFO_SENS_SM2")).and_then(|m| hwinfo(&m, now)))
         .or_else(|| copy(w!("MAHMSharedMemory")).and_then(|m| afterburner(&m, now)))
 }
@@ -63,6 +64,13 @@ fn plausible(celsius: f64) -> Option<i32> {
 
 fn celsius(value: f64, fahrenheit: bool) -> f64 {
     if fahrenheit { (value - 32.0) * 5.0 / 9.0 } else { value }
+}
+
+fn own(b: &[u8], now: i64) -> Option<i32> {
+    if u32_at(b, 0)? != crate::cpuhelper::MAGIC || now - i64::from_le_bytes(at(b, 8)?) > STALE_SECS {
+        return None;
+    }
+    plausible(f64::from(i32::from_le_bytes(at(b, 4)?)))
 }
 
 /// Core Temp: the hottest core. `fTemp` may hold the distance to TjMax instead.
@@ -146,6 +154,15 @@ mod tests {
 
     fn put(b: &mut [u8], offset: usize, bytes: &[u8]) {
         b[offset..offset + bytes.len()].copy_from_slice(bytes);
+    }
+
+    #[test]
+    fn the_helpers_reading_counts_while_fresh() {
+        let mut b = vec![0u8; 16];
+        put(&mut b, 0, &crate::cpuhelper::MAGIC.to_le_bytes());
+        put(&mut b, 4, &61i32.to_le_bytes());
+        put(&mut b, 8, &1000i64.to_le_bytes());
+        assert_eq!((own(&b, 1005), own(&b, 1100), own(&[0; 16], 0)), (Some(61), None, None));
     }
 
     #[test]

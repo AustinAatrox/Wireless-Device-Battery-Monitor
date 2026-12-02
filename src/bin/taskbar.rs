@@ -46,6 +46,7 @@ const WM_UPDATE_CHECKED: u32 = WM_APP + 5;
 const WM_UPDATE_DOWNLOADED: u32 = WM_APP + 6;
 /// The automatic check's own process ended: its exit code (see update_check_code).
 const WM_AUTO_CHECKED: u32 = WM_APP + 11;
+const WM_CPU_SET_UP: u32 = WM_APP + 12;
 const WM_SHOW_UPDATED: u32 = WM_APP + 7;
 /// tray_probe found where a secondary taskbar's notification area begins.
 const WM_TRAY_PROBED: u32 = WM_APP + 8;
@@ -364,6 +365,7 @@ const ID_SHOW_BAR: usize = 224;
 const ID_SHOW_PERCENT: usize = 225;
 const ID_CAPTIONS: usize = 226;
 const ID_NETWORK_SPEED: usize = 227;
+const ID_CPU_ADMIN: usize = 229;
 const ID_TEMPERATURE_TEXT: usize = 228;
 /// "Turn red from": the temperatures offered (°C), -1 = never. Menu ids from ID_HOT_FIRST on.
 const HOT_CHOICES: [i32; 8] = [-1, 60, 65, 70, 75, 80, 85, 90];
@@ -7617,6 +7619,26 @@ fn auto_check(main: HWND) {
     });
 }
 
+/// Asks for administrator rights for the processor temperature (see `cpuhelper.rs`); it is switched
+/// on only once that is set up.
+fn set_up_cpu_temperature(main: HWND, strip: HWND) {
+    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if BUSY.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let ask = tr("Reading the processor temperature needs administrator rights. BatteryHub will install the PawnIO driver (pawnio.eu) with winget and a small helper that only reads the temperature. Uninstalling BatteryHub removes them. Continue?");
+    if message(main, &ask, MB_YESNO | MB_ICONINFORMATION) != IDYES {
+        BUSY.store(false, std::sync::atomic::Ordering::Relaxed);
+        return;
+    }
+    let strip = strip.0 as usize;
+    batteryhub::window_results::spawn(main, WM_CPU_SET_UP, move || {
+        let code = std::env::current_exe().ok().and_then(|exe| batteryhub::cpuhelper::run_elevated(&exe, batteryhub::cpuhelper::SETUP_ARG));
+        BUSY.store(false, std::sync::atomic::Ordering::Relaxed);
+        (code, strip)
+    });
+}
+
 fn message(owner: HWND, text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
     unsafe {
         let _ = SetForegroundWindow(owner);
@@ -8541,7 +8563,9 @@ unsafe fn show_menu(from: Option<HWND>) {
                         let _ = AppendMenuW(sub, MF_STRING | check(on), id, &windows::core::HSTRING::from(tr(label)));
                         icons.set(sub, id as u32, false, ui::glyph::CHIP);
                     }
-                    let _ = AppendMenuW(sub, MF_STRING | MF_GRAYED, 0, &windows::core::HSTRING::from(tr("CPU: needs Core Temp, HWiNFO or MSI Afterburner running")));
+                    if !batteryhub::cpuhelper::installed() && batteryhub::cputemp::read().is_none() {
+                        let _ = AppendMenuW(sub, MF_STRING, ID_CPU_ADMIN, &windows::core::HSTRING::from(tr("CPU temperature: allow with administrator rights...")));
+                    }
                     let _ = AppendMenuW(sub, MF_SEPARATOR, 0, windows::core::PCWSTR::null());
                     let (text_off, hot_from, units) = with_app(|a| (a.temp_text_off, a.hot_from, a.temperature_unit)).unwrap_or_default();
                     let usable = if look.ring { MF_ENABLED } else { MF_GRAYED };
@@ -9045,8 +9069,15 @@ unsafe fn show_menu(from: Option<HWND>) {
                     with_app(|a| a.set_look(target, None, |l| l.sources.loads = !l.sources.loads));
                 }
                 ID_CPU_TEMPERATURE => {
-                    with_app(|a| a.set_look(target, None, |l| l.sources.cpu_temp = !l.sources.cpu_temp));
+                    // Switched on with nothing to read it from: administrator rights first.
+                    let off = !look.sources.cpu_temp;
+                    if off && !batteryhub::cpuhelper::installed() && batteryhub::cputemp::read().is_none() {
+                        set_up_cpu_temperature(main, target);
+                    } else {
+                        with_app(|a| a.set_look(target, None, |l| l.sources.cpu_temp = !l.sources.cpu_temp));
+                    }
                 }
+                ID_CPU_ADMIN => set_up_cpu_temperature(main, target),
                 ID_GPU_TEMPERATURE => {
                     with_app(|a| a.set_look(target, None, |l| l.sources.gpu_temp = !l.sources.gpu_temp));
                 }
@@ -10422,6 +10453,20 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 }
                 LRESULT(0)
             }
+            WM_CPU_SET_UP => {
+                let Some((code, strip)) = batteryhub::window_results::take::<(Option<u32>, usize)>(hwnd, msg, wp) else { return LRESULT(0) };
+                match code {
+                    Some(0) => {
+                        with_app(|a| a.set_look(HWND(strip as *mut _), None, |l| l.sources.cpu_temp = true));
+                    }
+                    // None: the administrator prompt was declined.
+                    None => {}
+                    Some(_) => {
+                        message(hwnd, &tr("The processor temperature could not be set up. Check that winget works and try again."), MB_OK | MB_ICONWARNING);
+                    }
+                }
+                LRESULT(0)
+            }
             WM_AUTO_CHECKED => {
                 let Some(code) = batteryhub::window_results::take::<Option<i32>>(hwnd, msg, wp) else { return LRESULT(0) };
                 match code {
@@ -10600,6 +10645,13 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
 
 fn main() {
     unsafe {
+        // The processor temperature's helper and its setup (see `cpuhelper.rs`).
+        match std::env::args().nth(1).as_deref() {
+            Some(batteryhub::cpuhelper::HELPER_ARG) => std::process::exit(batteryhub::cpuhelper::serve()),
+            Some(batteryhub::cpuhelper::SETUP_ARG) => std::process::exit(batteryhub::cpuhelper::setup()),
+            Some(batteryhub::cpuhelper::REMOVE_ARG) => std::process::exit(batteryhub::cpuhelper::remove()),
+            _ => {}
+        }
         batteryhub::i18n::set_language(&language_choice());
         // `--report`: only the "Request support for a device" window (also while BatteryHub runs).
         if std::env::args().any(|a| a == "--report") {
