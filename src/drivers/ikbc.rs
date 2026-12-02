@@ -6,9 +6,13 @@
 //!   GetFeature 06  ->  00 00 00 00 00 00 00 LL      LL = the keyboard's level 0..100
 //!
 //! Nothing is sent to the receiver. The level keeps its last value with the keyboard switched off
-//! (the receiver answers from its own copy), like the SinoWealth stock receiver. The USB id is
-//! Holtek's stock "wireless dongle" firmware and is shared by other devices, so only the exact
-//! collection shape is used.
+//! (the receiver answers from its own copy), like the SinoWealth stock receiver. That copy updates
+//! only when the receiver itself is powered up: after a keyboard power cycle nothing is pushed on
+//! any host-visible collection (0001:0080 / FF01 / F1F2 inputs stay silent), and a receiver replug
+//! refreshes the level (70% -> 98% after a battery change here, without the replug 70% kept
+//! showing) — the same stuck-dongle behaviour as the Audeze Maxwell, for which no query is known
+//! either. The USB id is Holtek's stock "wireless dongle" firmware and is shared by other
+//! devices, so only the exact collection shape is used.
 
 use crate::device::{DeviceKind, DeviceStatus, PollContext};
 use crate::hid::{HidColl, HidDev};
