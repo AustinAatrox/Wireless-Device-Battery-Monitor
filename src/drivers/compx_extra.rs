@@ -57,13 +57,14 @@ struct Product {
     cable: bool,
 }
 
-const PRODUCTS: [Product; 16] = [
+const PRODUCTS: [Product; 17] = [
     Product { vid: 0x3554, pid: 0xF5F7, name: "Scyrox V6 / V8", key: "scyrox:v6v8", cable: false },
     Product { vid: 0x3554, pid: 0xF5F6, name: "Scyrox V6 / V8", key: "scyrox:v6v8", cable: true },
     Product { vid: 0x373B, pid: 0x101B, name: "ATK 8K mouse", key: "compx:373b:101b", cable: false },
     // "Wireless mouse 8k dongle-L": ATK A9 Ultimate (HaloBattery providers/pulsar.py), ATK F1 V2
     // (issue #130); BatteryTray (MIT, src/providers/oem_mouse.rs) reads it with the same frame.
     Product { vid: 0x373B, pid: 0x11D9, name: "ATK 8K mouse", key: "compx:373b:11d9", cable: false },
+    Product { vid: 0x373B, pid: 0x11B6, name: "ATK A9 Ultimate", key: "compx:373b:11d9", cable: true },
     Product { vid: 0x3554, pid: 0xF575, name: "Gravastar Mercury X", key: "compx:3554:f575", cable: false },
     Product { vid: 0x3554, pid: 0xF50D, name: "LAMZU mouse", key: "compx:3554:f50d", cable: false },
     Product { vid: 0x3554, pid: 0xFB08, name: "IO Aurora", key: "compx:3554:fb08", cable: false },
@@ -85,13 +86,13 @@ const PRODUCTS: [Product; 16] = [
 ];
 
 /// ATK ids (373B) listed only once they answer.
-const ATK_HUB: [u16; 163] = [
+const ATK_HUB: [u16; 162] = [
     0x1014, 0x1015, 0x1016, 0x1017, 0x1018, 0x1019, 0x102E, 0x102F, 0x1030, 0x1031, 0x103C, 0x103D,
     0x103E, 0x1045, 0x104A, 0x104B, 0x104C, 0x105B, 0x1065, 0x1066, 0x1067, 0x1068, 0x1069, 0x106A,
     0x1084, 0x1086, 0x1087, 0x10AC, 0x10C7, 0x10C8, 0x10CA, 0x10CB, 0x10CC, 0x10E7, 0x10E8, 0x10E9,
     0x10FD, 0x1106, 0x1107, 0x110D, 0x110E, 0x1115, 0x1116, 0x1117, 0x111B, 0x1135, 0x113E, 0x113F,
     0x1149, 0x114A, 0x114B, 0x114C, 0x1157, 0x1158, 0x1159, 0x115B, 0x115C, 0x115D, 0x115E, 0x11A0,
-    0x11A6, 0x11A7, 0x11A9, 0x11AA, 0x11AB, 0x11B3, 0x11B6, 0x11C8, 0x11CC, 0x11CD, 0x11CE, 0x11CF,
+    0x11A6, 0x11A7, 0x11A9, 0x11AA, 0x11AB, 0x11B3, 0x11C8, 0x11CC, 0x11CD, 0x11CE, 0x11CF,
     0x11D2, 0x11D8, 0x11DD, 0x11E3, 0x11E4, 0x11E5, 0x11E7, 0x11EC, 0x11ED, 0x11F0, 0x11F2, 0x11F3,
     0x11F5, 0x11F6, 0x11F7, 0x11F9, 0x11FD, 0x1201, 0x120A, 0x120B, 0x120D, 0x120E, 0x121F, 0x1230,
     0x1245, 0x1246, 0x1248, 0x1249, 0x124A, 0x124E, 0x1256, 0x125A, 0x1266, 0x1269, 0x126C, 0x126D,
@@ -174,7 +175,7 @@ pub fn poll(ctx: &mut PollContext) {
         if ctx.is_claimed(vid, pid) {
             continue;
         }
-        let colls = ctx.find(vid, pid, |c| c.iface == 1 && c.page() == 0xFF02 && c.usage() == 0x0002 && c.in_len() == LEN && c.out_len() == LEN);
+        let colls = ctx.find(vid, pid, |c| (p.cable || c.iface == 1) && c.page() == 0xFF02 && c.usage() == 0x0002 && c.in_len() == LEN && c.out_len() == LEN);
         if colls.is_empty() {
             continue;
         }
@@ -298,5 +299,13 @@ mod tests {
         assert!(!phantom_wireless.cable);
         assert!(phantom_wired.cable);
         assert_eq!(phantom_wireless.key, phantom_wired.key);
+
+        let atk_wireless = PRODUCTS.iter().find(|p| p.vid == 0x373B && p.pid == 0x11D9).unwrap();
+        let atk_wired = PRODUCTS.iter().find(|p| p.vid == 0x373B && p.pid == 0x11B6).unwrap();
+        assert!(!atk_wireless.cable);
+        assert!(atk_wired.cable);
+        assert_eq!(atk_wireless.key, "compx:373b:11d9");
+        assert_eq!(atk_wireless.key, atk_wired.key);
+        assert!(!ATK_HUB.contains(&0x11B6));
     }
 }
