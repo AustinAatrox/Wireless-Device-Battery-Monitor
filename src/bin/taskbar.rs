@@ -2888,17 +2888,23 @@ impl App {
                 let hot = self.hot(celsius);
                 let color = if hot { red } else { own };
                 let (dpx, thick) = (px(28.0), (2.5 * s).max(2.0));
-                let icon = temperature_icon(d.kind, ring_font, caption_font, light);
+                // "CPU"/"GPU" goes beside the ring: inside it the letters ran into the circle.
+                let tall = mask(&DeviceKind::Mouse.glyph().to_string(), ring_font, light).h.max(8);
+                let icon = Mask { w: tall, h: tall, a: batteryhub::sysmon::icon(d.kind, true, tall) };
+                let name = mask(d.kind.label_en(), caption_font, light);
                 let (base, arc) = ring_masks_with(&icon, dpx, thick, celsius.clamp(0, 100) as f32 / 100.0, 0.0, 1.0);
                 let mut p = Piece::new(Some(i), base, icon_tint(hot), alpha, px(4.0));
                 p.second = Some((arc, color));
                 p.glow = glow;
                 pieces.push(p);
-                if !self.temp_text_off {
+                let beside = if self.temp_text_off {
+                    name
+                } else {
                     let label = self.temperature_unit.display(f64::from(celsius));
                     let reading = sensor_mask(self.level_mask(&d.key, &label, celsius, text, light), &label, text, light);
-                    pieces.push(Piece::new(Some(i), reading, color, alpha, 0));
-                }
+                    stack_masks(&reading, &name, px(2.0))
+                };
+                pieces.push(Piece::new(Some(i), beside, color, alpha, 0));
                 continue;
             }
             if let Some(celsius) = d.temp {
@@ -11361,9 +11367,10 @@ mod tests {
         assert!(!app.hot(120));
         let cpu = DeviceStatus { key: "sys:cpu-temp".into(), kind: DeviceKind::Cpu, percent: -1, temp: Some(70), ..Default::default() };
         app.ring = true;
-        assert_eq!(pieces_of(&mut app, cpu.clone()).len(), 2);
+        let with_reading = pieces_of(&mut app, cpu.clone())[1].m.h;
+        // Without the reading, only "CPU" stays beside the ring.
         app.temp_text_off = true;
-        assert_eq!(pieces_of(&mut app, cpu).len(), 1);
+        assert!(pieces_of(&mut app, cpu)[1].m.h < with_reading);
     }
 
     #[test]
