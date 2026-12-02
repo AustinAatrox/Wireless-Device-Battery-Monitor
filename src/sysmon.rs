@@ -75,7 +75,7 @@ impl Sensor {
         match (self.status.kind, self.status.temp) {
             (DeviceKind::Cpu, Some(_)) => tr(CPU_TEMPERATURE_LABEL),
             (DeviceKind::Gpu, Some(_)) => tr(GPU_TEMPERATURE_LABEL),
-            (kind, _) => kind.label_en().to_string(),
+            (kind, _) => tr(kind.label_en()),
         }
     }
 }
