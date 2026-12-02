@@ -47,7 +47,7 @@ const fn p(vid: u16, pid: u16, name: &'static str, group: &'static str, cable: b
     Product { vid, pid, name, group, cable }
 }
 
-const PRODUCTS: [Product; 88] = [
+const PRODUCTS: [Product; 91] = [
     p(0x3554, 0xF5BC, "Dark Project ME5 Pro", "darkproject-me5", false),
     // Redragon M916 family (K1NG), also Machenike's L7 Air 4K: receiver and cable, the same 08 04
     // read tested on an M916-ULT by MouseBatteryIndicator
@@ -188,6 +188,10 @@ const PRODUCTS: [Product; 88] = [
     // Not confirmed on this id: the PWNage receiver reports the CompX receivers' collections
     // (FF02:0002 17/17 plus FF03..FF05), from the device request of its owner.
     p(0x3662, 0x2012, "PWNage Symm 3", "pwnage-symm3", false),
+    // Not confirmed on these ids either: their owners' reports show the same collections.
+    p(0x3710, 0x5504, "Pulsar wireless mouse", "pulsar-5504", false),
+    p(0x3738, 0x00B0, "ENDORFY LIV Wireless", "liv", false),
+    p(0x379A, 0x3308, "HATOR Quasar 3UL", "quasar3ul", false),
 ];
 
 pub fn checksum(b: &[u8]) -> u8 {

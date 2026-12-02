@@ -20,6 +20,8 @@ const PIDS: [(u16, &str); 2] = [(0x00E3, "USB cable"), (0x00EA, "2.4 GHz receive
 /// Cable first: both connections are one keyboard.
 const MX83_PIDS: [(u16, &str); 2] = [(0x01DA, "USB cable"), (0x01DB, "2.4 GHz receiver")];
 const MX30S_POKEMON: u16 = 0x01CF;
+/// "MX 8.2 Xaga Dongle": the same FF1C:0092 collection in its owner's report, not confirmed.
+const MX82_XAGA: u16 = 0x01C3;
 
 pub fn request() -> [u8; 64] {
     let mut r = [0u8; 64];
@@ -79,6 +81,12 @@ pub fn poll(ctx: &mut PollContext) {
             let s = DeviceStatus { percent, charging, ..status("cherry:mx83", "CHERRY MX 8.3", pid, via) };
             ctx.add(s, VID, pid);
         }
+    }
+    if !ctx.is_claimed(VID, MX82_XAGA)
+        && let Some(Some((percent, charging))) = read(ctx, MX82_XAGA)
+    {
+        let s = DeviceStatus { percent, charging, ..status("cherry:mx82-xaga", "CHERRY MX 8.2 Xaga", MX82_XAGA, "2.4 GHz receiver") };
+        ctx.add(s, VID, MX82_XAGA);
     }
     if !ctx.is_claimed(VID, MX30S_POKEMON)
         && let Some(Some((percent, charging))) = read(ctx, MX30S_POKEMON)
