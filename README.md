@@ -1,6 +1,6 @@
 <p align="center"><img src="res/batteryhub.png" width="112" alt="BatteryHub icon"></p>
 
-<h1 align="center">BatteryHub v2.3.1</h1>
+<h1 align="center">BatteryHub v2.4</h1>
 
 <p align="center">
 <b>An ultra-lightweight Rust implementation of BatteryHub for Windows.</b><br>
@@ -53,7 +53,7 @@ in <b>under 1 MB of RAM</b> and under half a second of CPU time a minute.
 
 ## Download
 
-Get **`BatteryHub-Taskbar-Setup-v2.3.1.exe`** from the [**latest release**](../../releases/latest), run it and click **Install**.
+Get **`BatteryHub-Taskbar-Setup-v2.4.exe`** from the [**latest release**](../../releases/latest), run it and click **Install**.
 
 - No administrator rights needed (per-user install).
 - Already installed? Use *Check for updates...* in the right-click menu, or run the new setup and click **Update**.
@@ -172,7 +172,7 @@ Left click does nothing (on purpose: the strip stays out of the way). **Right cl
 | *Widget* ▸ *Temperature* ▸ | Switch *CPU temperature* and *GPU temperature* on or off separately. *Show the temperature beside the ring* (**on**; ring style only) and *Turn red from* 60 to 90 °C or never (**80 °C**). **°C** (default) or **°F** applies to the taskbar and the hover cards on every monitor |
 | *Settings* ▸ *Refresh battery every* ▸ | **1 minute** / 5 / 10 / 30 minutes / 1 hour |
 | *Settings* ▸ *Refresh when a device connects or disconnects* | **On** by default; see below |
-| *Settings* ▸ *Pause battery reads while a game is full screen* | **On** by default: no reads while a full-screen or borderless full-screen program has the focus (they make some games stutter), one read as soon as it no longer does; low-battery alerts wait until then; *Refresh* in the menu still reads at once (#1036) |
+| *Settings* ▸ *Pause battery reads while a game is full screen* | **Off** by default. When on, no reads while a full-screen or borderless full-screen program has the focus (they make some games stutter), one read as soon as it no longer does; low-battery alerts wait until then; *Refresh* in the menu still reads at once (#1036) |
 | *Settings* ▸ *Low-battery sound* ▸ | **Off** by default. Plays a sound once when a device drops to 20% and once at 10% (again only after it has risen above 25% / 15%); not while charging, not for CPU / GPU / RAM. Windows' own *low battery* sound, or an imported `.wav`; *Test sound* and *Reset to Windows default*. By [huantuoshen-prog](https://github.com/huantuoshen-prog), #1013 |
 | *Settings* ▸ *Language* ▸ | **Windows language (...)** (the default, with the language it resolves to in brackets: the Windows *display* language, or English when BatteryHub has no translation for it), or one of the languages listed. The region and format setting (date, number format) does not count: with an English Windows and Polish formats, BatteryHub is in English until you pick *Polski*. *Create your own language...* and *Open the languages folder*: see [Your own language](#translations-create-your-own-language) |
 | *Settings* ▸ *Automatically start with Windows* | Adds or removes BatteryHub's autostart entry (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\BatteryHub Taskbar`) |
@@ -729,6 +729,8 @@ This builds the program, then the setup with the program embedded (`installer/`,
 
 BatteryHub is not made by one person alone. Thank you to everyone who helped!
 
+- **[@dll-ops](https://github.com/dll-ops)**: ATK 8K receiver `373B:111A`, protocol verified on hardware (#1041).
+- **[@MengQingSSSS](https://github.com/MengQingSSSS)**: Rapoo VT3S V2, checked on hardware (#1037).
 - **[@Rui0828](https://github.com/Rui0828)**: ASUS ROG Strix Go 2.4, checked against Armoury Crate (#1030).
 - **[@yoru727](https://github.com/yoru727)**: iKBC W200 / W210, measured on hardware (#1019).
 - **[@DCS-Vincent](https://github.com/DCS-Vincent)**: Rapoo V700DIY-75 (#1016).

@@ -7904,8 +7904,9 @@ fn refresh_on_change() -> bool {
 }
 
 /// No battery reads while a full-screen game is in focus: they make some games stutter (#1036).
+/// Off by default.
 fn pause_in_games() -> bool {
-    batteryhub::util::reg_get_dword(SETTINGS_KEY, "PauseInGames").unwrap_or(1) != 0
+    batteryhub::util::reg_get_dword(SETTINGS_KEY, "PauseInGames").unwrap_or(0) != 0
 }
 
 fn paused_for_game() -> bool {
