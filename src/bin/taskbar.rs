@@ -47,6 +47,7 @@ const WM_UPDATE_DOWNLOADED: u32 = WM_APP + 6;
 /// The automatic check's own process ended: its exit code (see update_check_code).
 const WM_AUTO_CHECKED: u32 = WM_APP + 11;
 const WM_CPU_SET_UP: u32 = WM_APP + 12;
+const WM_CPU_REMOVED: u32 = WM_APP + 13;
 const WM_SHOW_UPDATED: u32 = WM_APP + 7;
 /// tray_probe found where a secondary taskbar's notification area begins.
 const WM_TRAY_PROBED: u32 = WM_APP + 8;
@@ -102,11 +103,12 @@ const TIMER_RING_CHARGE: usize = 29;
 const TIMER_VIBRATION: usize = 30;
 /// The hover card's relative measurement time is about to change.
 const TIMER_CARD_AGE: usize = 32;
-/// Private memory the widget may keep resident; more is handed back to Windows at once.
+/// Private memory the widget may keep resident; more is handed back to Windows at the next look.
 const KEEP_RESIDENT: usize = 700 * 1024;
-/// Not more often: memory handed back and used again at once costs page faults (every 10 ms about
-/// 12,000 a second). From a second up, it mostly stays resident.
-const MEMORY_LOOK: std::time::Duration = std::time::Duration::from_millis(100);
+/// Not more often: memory handed back and used again at once costs page faults and CPU spikes
+/// (every 10 ms about 12,000 faults a second, every second about 5,000). With much longer pauses
+/// it stays resident (about 22 MB).
+const MEMORY_LOOK: std::time::Duration = std::time::Duration::from_secs(1);
 const CHARGE_FRAME_MS: u32 = 40;
 /// Length of the show / hide animation of the connection badges.
 const BADGE_MS: f32 = 220.0;
@@ -383,6 +385,7 @@ const TEXT_SIZE_DEFAULT: u32 = 13;
 const ID_TEXT_SIZE_FIRST: usize = 230;
 const ID_TEXT_BOLD: usize = 236;
 const ID_PAUSE_IN_GAMES: usize = 250;
+const ID_CPU_REMOVE: usize = 251;
 
 /// Widget positions (registry WidgetLeft): next to the clock, at the left end, right after the
 /// taskbar icons, right before them (centred icons), or where it was put with the mouse.
@@ -7658,6 +7661,18 @@ fn set_up_cpu_temperature(main: HWND, strip: HWND) {
     });
 }
 
+/// Takes the processor temperature's helper and driver away again; the administrator prompt is the
+/// confirmation.
+fn remove_cpu_temperature(main: HWND, strip: HWND) {
+    let strip = strip.0 as usize;
+    batteryhub::window_results::spawn(main, WM_CPU_REMOVED, move || {
+        let helper = batteryhub::cpuhelper::helper_exe();
+        // This program does the removing, so the folder holds nothing that runs.
+        let exe = std::env::current_exe().unwrap_or(helper);
+        (batteryhub::cpuhelper::run_elevated(&exe, batteryhub::cpuhelper::REMOVE_ARG), strip)
+    });
+}
+
 fn message(owner: HWND, text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
     unsafe {
         let _ = SetForegroundWindow(owner);
@@ -7842,7 +7857,7 @@ fn private_resident() -> Option<usize> {
 
 /// Keeps the memory in use low from the first moment, on a thread of its own so that it also does
 /// while the others are busy: whatever a read, a redraw or the start needed goes back to Windows
-/// within a moment (a page used again comes back from its standby list, without the disk). Where the
+/// within a second or so (a page used again comes back from its standby list, without the disk). Where the
 /// figure is not counted, everything is handed back every ten seconds.
 fn watch_memory() {
     let _ = std::thread::Builder::new().name("memory".into()).stack_size(64 * 1024).spawn(|| loop {
@@ -8615,8 +8630,11 @@ unsafe fn show_menu(from: Option<HWND>) {
                         let _ = AppendMenuW(sub, MF_STRING | check(on), id, &windows::core::HSTRING::from(tr(label)));
                         icons.set(sub, id as u32, false, ui::glyph::CHIP);
                     }
-                    if !batteryhub::cpuhelper::installed() && batteryhub::cputemp::read().is_none() {
+                    if !batteryhub::cpuhelper::ready() && batteryhub::cputemp::read().is_none() {
                         let _ = AppendMenuW(sub, MF_STRING, ID_CPU_ADMIN, &windows::core::HSTRING::from(tr("CPU temperature: allow with administrator rights...")));
+                    }
+                    if batteryhub::cpuhelper::installed() {
+                        let _ = AppendMenuW(sub, MF_STRING, ID_CPU_REMOVE, &windows::core::HSTRING::from(tr("Remove the CPU temperature driver...")));
                     }
                     let _ = AppendMenuW(sub, MF_SEPARATOR, 0, windows::core::PCWSTR::null());
                     let (text_off, hot_from, units) = with_app(|a| (a.temp_text_off, a.hot_from, a.temperature_unit)).unwrap_or_default();
@@ -9125,13 +9143,14 @@ unsafe fn show_menu(from: Option<HWND>) {
                 ID_CPU_TEMPERATURE => {
                     // Switched on with nothing to read it from: administrator rights first.
                     let off = !look.sources.cpu_temp;
-                    if off && !batteryhub::cpuhelper::installed() && batteryhub::cputemp::read().is_none() {
+                    if off && !batteryhub::cpuhelper::ready() && batteryhub::cputemp::read().is_none() {
                         set_up_cpu_temperature(main, target);
                     } else {
                         with_app(|a| a.set_look(target, None, |l| l.sources.cpu_temp = !l.sources.cpu_temp));
                     }
                 }
                 ID_CPU_ADMIN => set_up_cpu_temperature(main, target),
+                ID_CPU_REMOVE => remove_cpu_temperature(main, target),
                 ID_GPU_TEMPERATURE => {
                     with_app(|a| a.set_look(target, None, |l| l.sources.gpu_temp = !l.sources.gpu_temp));
                 }
@@ -10518,6 +10537,19 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 // Shown outside the timer handler, so the app is not borrowed while the box is open.
                 if let Some(text) = batteryhub::window_results::take::<String>(hwnd, msg, wp) {
                     message(hwnd, &text, MB_OK | MB_ICONINFORMATION);
+                }
+                LRESULT(0)
+            }
+            WM_CPU_REMOVED => {
+                let Some((code, strip)) = batteryhub::window_results::take::<(Option<u32>, usize)>(hwnd, msg, wp) else { return LRESULT(0) };
+                // None: the administrator prompt was declined.
+                if let Some(code) = code {
+                    with_app(|a| a.set_look(HWND(strip as *mut _), None, |l| l.sources.cpu_temp = false));
+                    if code == 0 {
+                        message(hwnd, &tr("The CPU temperature helper was removed. PawnIO stays if it was installed before BatteryHub."), MB_OK | MB_ICONINFORMATION);
+                    } else {
+                        message(hwnd, &tr("Removing the CPU temperature driver did not finish. Try again."), MB_OK | MB_ICONWARNING);
+                    }
                 }
                 LRESULT(0)
             }

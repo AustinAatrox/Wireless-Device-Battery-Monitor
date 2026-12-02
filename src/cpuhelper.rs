@@ -11,8 +11,9 @@
 //!    seconds after nobody wants it any more, so otherwise BatteryHub is a single process.
 //! Removing takes all of it away again, PawnIO only if BatteryHub installed it.
 //!
-//! shortcut: an update of BatteryHub leaves the helper's copy as it is; refresh it from the
-//! installer (it needs administrator rights) once the way of reading changes.
+//! An update of BatteryHub leaves the helper's copy as it is (writing it needs administrator
+//! rights). When the helper has to change, `GENERATION` goes up: an older one is then offered for
+//! replacement.
 #![cfg(windows)]
 
 use std::ffi::c_void;
@@ -48,6 +49,13 @@ const EXE: &str = "batteryhub-cputemp.exe";
 const TASK: &str = "BatteryHub CPU temperature";
 /// Left in the folder when BatteryHub was the one to install PawnIO.
 const OUR_DRIVER: &str = "pawnio-installed-by-batteryhub";
+/// Left in the folder by a setup of this generation of the helper (1 started with Windows and
+/// could not be started by the widget).
+const GENERATION: &str = "helper-2";
+/// The file description of BatteryHub (see build.rs) and the one its helper copy gets, which is
+/// what Task Manager calls the process. Not longer than the first.
+const APP_NAME: &str = "BatteryHub - battery levels of wireless devices";
+const HELPER_NAME: &str = "CPU temp (BatteryHub helper)";
 const PAWNIO_ID: &str = "namazso.PawnIO";
 const NO_WINDOW: u32 = 0x0800_0000;
 
@@ -65,6 +73,25 @@ pub fn helper_exe() -> PathBuf {
 
 pub fn installed() -> bool {
     helper_exe().exists()
+}
+
+/// Installed, and a helper the widget can work with.
+pub fn ready() -> bool {
+    installed() && folder().join(GENERATION).exists()
+}
+
+/// `program` with its file description replaced by the helper's, in place (version resources are
+/// NUL-terminated UTF-16, so the rest is filled with NULs).
+fn renamed(mut program: Vec<u8>) -> Vec<u8> {
+    let wide = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+    let old = wide(APP_NAME);
+    let mut new = wide(HELPER_NAME);
+    new.resize(old.len(), 0);
+    if let Some(at) = program.windows(old.len()).position(|w| w == old) {
+        // The resource, not this constant: UTF-16 text is only there.
+        program[at..at + old.len()].copy_from_slice(&new);
+    }
+    program
 }
 
 /// Runs `exe argument` with administrator rights (the UAC prompt) and waits. None when the user
@@ -106,7 +133,7 @@ fn winget(verb: &str, extra: &[&str]) -> bool {
 }
 
 /// The widget's side, called with every read of the sensors: says whether the temperature is shown
-/// and, if the helper is allowed but has no fresh reading, starts its task (at most once a minute).
+/// and, if the helper is allowed but has no fresh reading, starts its task (every 15 s at most).
 pub fn want(on: bool, reading: bool) {
     static HELD: Mutex<(Option<usize>, Option<Instant>)> = Mutex::new((None, None));
     let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
@@ -120,7 +147,7 @@ pub fn want(on: bool, reading: bool) {
     if held.0.is_none() {
         held.0 = unsafe { CreateMutexW(None, false, WANTED) }.ok().map(|h| h.0 as usize);
     }
-    if !reading && installed() && held.1.is_none_or(|at| at.elapsed() >= Duration::from_secs(60)) {
+    if !reading && ready() && held.1.is_none_or(|at| at.elapsed() >= Duration::from_secs(15)) {
         held.1 = Some(Instant::now());
         use std::os::windows::process::CommandExt;
         let schtasks = crate::install::known_folder(&FOLDERID_System).join("schtasks.exe");
@@ -172,9 +199,10 @@ pub fn setup() -> i32 {
     }
     // A copy from an earlier setup may be running.
     schtasks(&["/End", "/TN", TASK]);
-    let Ok(me) = std::env::current_exe() else { return 3 };
+    let Ok(me) = std::env::current_exe().and_then(std::fs::read) else { return 3 };
+    let me = renamed(me);
     let copied = (0..20).any(|_| {
-        std::fs::copy(&me, helper_exe()).is_ok() || {
+        std::fs::write(helper_exe(), &me).is_ok() || {
             std::thread::sleep(std::time::Duration::from_millis(150));
             false
         }
@@ -186,7 +214,7 @@ pub fn setup() -> i32 {
     }
     let created = schtasks(&["/Create", "/TN", TASK, "/XML", &xml.to_string_lossy(), "/F"]);
     let _ = std::fs::remove_file(&xml);
-    if created && schtasks(&["/Run", "/TN", TASK]) { 0 } else { 3 }
+    if created && std::fs::write(dir.join(GENERATION), b"").is_ok() && schtasks(&["/Run", "/TN", TASK]) { 0 } else { 3 }
 }
 
 /// `--cpu-temp-remove`, run elevated: the task, PawnIO if it was ours, and the folder.
@@ -345,6 +373,16 @@ mod tests {
         assert_eq!(zen_celsius(800 << 21, "AMD Ryzen 7 2700X Eight-Core"), 90.0);
         assert_eq!(intel_celsius(100 << 16, 45 << 16), Some(55.0));
         assert_eq!(intel_celsius(0, 45 << 16), None);
+    }
+
+    #[test]
+    fn the_copy_is_named_after_what_it_does() {
+        let wide = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+        let program = [b"MZ".to_vec(), wide(APP_NAME), b"end".to_vec()].concat();
+        let copy = renamed(program.clone());
+        assert_eq!(copy.len(), program.len());
+        assert!(copy[2..].starts_with(&wide(HELPER_NAME)) && copy.ends_with(b"end"));
+        assert!(include_str!("../build.rs").contains(APP_NAME) && HELPER_NAME.len() <= APP_NAME.len());
     }
 
     #[test]
