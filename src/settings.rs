@@ -17,7 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, HMENU, MF_CHECKED, MF_ENABLED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED,
 };
 
-use crate::device::{DeviceKind, DeviceStatus};
+use crate::device::{DeviceKind, DeviceStatus, TemperatureUnit};
 use crate::i18n::{n_, tr, trf};
 use crate::install::{self as inst, HKCU};
 use crate::ui::{MenuIcons, glyph};
@@ -31,6 +31,16 @@ pub const NAME_MAX: usize = 48;
 
 fn sub(settings_key: &str, name: &str) -> String {
     format!(r"{settings_key}\{name}")
+}
+
+const TEMPERATURE_UNIT: &str = "TemperatureUnit";
+
+pub fn temperature_unit(settings_key: &str) -> TemperatureUnit {
+    if util::reg_get_dword(settings_key, TEMPERATURE_UNIT) == Some(1) { TemperatureUnit::Fahrenheit } else { TemperatureUnit::Celsius }
+}
+
+pub fn set_temperature_unit(settings_key: &str, unit: TemperatureUnit) -> bool {
+    inst::create(HKCU, settings_key).is_some_and(|k| k.set_dword(TEMPERATURE_UNIT, u32::from(unit == TemperatureUnit::Fahrenheit)))
 }
 
 /// Warning level for one device (the percentage at or below which it turns red).
@@ -50,6 +60,38 @@ pub fn set_threshold(settings_key: &str, device_key: &str, value: i32) -> bool {
 /// Low = discharging, a known level, at or below the device's warning level.
 pub fn is_low(s: &DeviceStatus, threshold: i32) -> bool {
     !s.charging && !s.is_full() && s.connected && s.percent >= 0 && s.percent <= threshold
+}
+
+/// "Colour by level": red at or below the device's warning level, yellow up to twice that, green
+/// above.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LevelBand {
+    Low,
+    Mid,
+    High,
+}
+
+pub fn band_of(level: i32, threshold: i32) -> LevelBand {
+    if level <= threshold {
+        LevelBand::Low
+    } else if level <= threshold * 2 {
+        LevelBand::Mid
+    } else {
+        LevelBand::High
+    }
+}
+
+/// The band of a device's level, under the same conditions as `is_low` (on battery, connected,
+/// with a level); None otherwise.
+pub fn level_band(s: &DeviceStatus, threshold: i32) -> Option<LevelBand> {
+    (!s.charging && !s.is_full() && s.connected && s.percent >= 0).then(|| band_of(s.percent, threshold))
+}
+
+/// Earbuds: the band of each bud (left, right), as `buds_low` judges each bud.
+pub fn bud_bands(s: &DeviceStatus, threshold: i32) -> Option<(Option<LevelBand>, Option<LevelBand>)> {
+    let b = s.buds?;
+    let band = |v: i32, c: bool| (s.connected && !c && v >= 0).then(|| band_of(v, threshold));
+    Some((band(b.left, b.left_charging), band(b.right, b.right_charging)))
 }
 
 /// Earbuds: (left low, right low), each bud by its own level and charging state.
@@ -111,6 +153,46 @@ pub fn red_icon(settings_key: &str, device_key: &str) -> bool {
 
 pub fn set_red_icon(settings_key: &str, device_key: &str, on: bool) -> bool {
     inst::create(HKCU, &sub(settings_key, "RedIcon")).is_some_and(|k| k.set_dword(device_key, on as u32))
+}
+
+// ---- Earbuds on the widget ----------------------------------------------------------------------
+
+/// How the widget shows earbuds that report both buds (as a Discord user drew it). In ring style
+/// every layout but `Together` is two rings.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum BudsStyle {
+    /// One icon and both levels (one ring in ring style).
+    #[default]
+    Together,
+    /// Each bud with its own icon and level.
+    Apart,
+    /// As `Apart`, with a thin bar under each level.
+    Bars,
+    /// Both buds as one icon, then a line for each: letter, bar, level.
+    Lines,
+    /// One icon and only the lower of the two levels (#881).
+    Lowest,
+}
+
+impl BudsStyle {
+    /// In menu order; the index is what is saved.
+    pub const ALL: [(BudsStyle, &str); 5] = [
+        (BudsStyle::Together, n_("One icon, both levels")),
+        (BudsStyle::Apart, n_("Left and right apart")),
+        (BudsStyle::Bars, n_("Left and right with battery bars")),
+        (BudsStyle::Lines, n_("Two lines with battery bars")),
+        (BudsStyle::Lowest, n_("One percentage (the lower one)")),
+    ];
+}
+
+pub fn buds_style(settings_key: &str, device_key: &str) -> BudsStyle {
+    let saved = dword(settings_key, "BudsLayout", device_key).unwrap_or(0);
+    BudsStyle::ALL.get(saved as usize).map(|s| s.0).unwrap_or_default()
+}
+
+pub fn set_buds_style(settings_key: &str, device_key: &str, style: BudsStyle) -> bool {
+    let i = BudsStyle::ALL.iter().position(|s| s.0 == style).unwrap_or(0);
+    set_dword(settings_key, "BudsLayout", device_key, i as u32)
 }
 
 // ---- What hovering a device shows ----------------------------------------------------------------
@@ -481,6 +563,7 @@ const DEVICE_SUBKEYS: &[&str] = &[
     "Warn5",
     "BatteryAlerts",
     "RedIcon",
+    "BudsLayout",
     "IconColor",
     "IconFile",
     "Hover",
@@ -495,18 +578,38 @@ const DEVICE_SUBKEYS: &[&str] = &[
     "Separated",
 ];
 
+/// Where a join puts by what it moves or overwrites, so that separating brings it back (#818).
+fn before_join(settings_key: &str, name: &str) -> String {
+    sub(settings_key, &format!("BeforeJoin\\{name}"))
+}
+
+fn delete_device_values(settings_key: &str, device_keys: &[impl AsRef<str>]) {
+    let copied = inst::open(HKCU, &before_join(settings_key, "Copied"), true);
+    for name in DEVICE_SUBKEYS.iter().chain(["Seen", "Known"].iter()) {
+        for path in [sub(settings_key, name), before_join(settings_key, name)] {
+            if let Some(k) = inst::open(HKCU, &path, true) {
+                for key in device_keys {
+                    k.delete_value(key.as_ref());
+                }
+            }
+        }
+        if let Some(copied) = &copied {
+            for key in device_keys {
+                copied.delete_value(&format!("{name}|{}", key.as_ref()));
+            }
+        }
+    }
+}
+
 /// Deletes every setting BatteryHub keeps for one device (name, order, warning levels, colours,
 /// hover, when it was last seen and what it was): "Delete device" in the dashboard.
 pub fn forget_device(settings_key: &str, device_key: &str) {
-    for name in DEVICE_SUBKEYS.iter().chain(["Seen", "Known"].iter()) {
-        if let Some(k) = inst::open(HKCU, &sub(settings_key, name), true) {
-            k.delete_value(device_key);
-        }
-    }
+    delete_device_values(settings_key, &[device_key]);
     // Connections joined into it have no device to be read as any more.
     for (member, target) in merged_targets(settings_key) {
         if target == device_key {
             clear_merged(settings_key, &member);
+            delete_device_values(settings_key, &[member]);
         }
     }
 }
@@ -639,17 +742,75 @@ pub fn mark_duplicate_prompt_asked(settings_key: &str, a: &str, b: &str) -> bool
 }
 
 /// Moves the settings of `from` under `to` (values already on `to` win), preserving their types.
+/// Called before set_merged; restore_device_settings undoes it.
 pub fn move_device_settings(settings_key: &str, from: &str, to: &str) {
+    // `to`'s status line is overwritten with `from`'s readings while they are one device. Kept from
+    // before the first join only.
+    if !merged_targets(settings_key).values().any(|t| t == to)
+        && let (Some(kept), Some(now)) = (inst::create(HKCU, &before_join(settings_key, "Known")), inst::open(HKCU, &sub(settings_key, "Known"), false))
+    {
+        let _ = kept.copy_value(&now, to, to);
+    }
     for name in DEVICE_SUBKEYS.iter().chain(["Seen", "Known"].iter()) {
         let (Some(dst), Some(src)) = (inst::create(HKCU, &sub(settings_key, name)), inst::open(HKCU, &sub(settings_key, name), false)) else {
             continue;
         };
         let has_dst = dst.get(to).is_some_and(|v| !v.is_empty() && v != "0x00000000");
-        if !has_dst {
-            let _ = dst.copy_value(&src, from, to);
+        if !has_dst
+            && dst.copy_value(&src, from, to)
+            && let Some(copied) = inst::create(HKCU, &before_join(settings_key, "Copied"))
+        {
+            let _ = copied.set_string(&format!("{name}|{from}"), to);
         }
-        let _ = dst.delete_value(from);
+        // What `from` was and its name stay: separating shows it as before (#818).
+        if !matches!(*name, "Names" | "Known") {
+            if let Some(kept) = inst::create(HKCU, &before_join(settings_key, name)) {
+                let _ = kept.copy_value(&src, from, from);
+            }
+            let _ = dst.delete_value(from);
+        }
     }
+}
+
+/// Separating `member` from `target`: `member` gets its settings back, `target` loses what the join
+/// copied onto it (unless changed since) and gets its own status line back.
+pub fn restore_device_settings(settings_key: &str, member: &str, target: &str) {
+    let copied = inst::open(HKCU, &before_join(settings_key, "Copied"), true);
+    for name in DEVICE_SUBKEYS.iter().chain(["Known"].iter()).filter(|n| !matches!(**n, "Merged" | "Separated")) {
+        let Some(now) = inst::create(HKCU, &sub(settings_key, name)) else { continue };
+        let kept = inst::open(HKCU, &before_join(settings_key, name), true);
+        if let Some(kept) = &kept
+            && now.copy_value(kept, member, member)
+        {
+            kept.delete_value(member);
+        }
+        if let Some(copied) = &copied {
+            let value = format!("{name}|{member}");
+            if copied.get(&value).as_deref() == Some(target) {
+                if now.get(target) == now.get(member) {
+                    let _ = now.delete_value(target);
+                }
+                copied.delete_value(&value);
+            }
+        }
+        if *name == "Known"
+            && let Some(kept) = &kept
+            && now.copy_value(kept, target, target)
+        {
+            kept.delete_value(target);
+        }
+    }
+}
+
+/// Binds the old product-wide key to one receiver so its history and settings stay in place.
+/// If several receivers were found before a binding existed, the old key remains unassigned.
+pub fn uses_legacy_receiver_key(settings_key: &str, legacy_key: &str, instance_key: &str, only_receiver: bool) -> bool {
+    let Some(k) = inst::create(HKCU, &sub(settings_key, "ReceiverKeys")) else { return false };
+    if let Some(bound) = k.get(legacy_key) {
+        return bound == instance_key;
+    }
+    let binding = if only_receiver { instance_key } else { "multiple" };
+    k.set_string(legacy_key, binding) && only_receiver
 }
 
 fn seen_times(settings_key: &str) -> HashMap<String, u64> {
@@ -691,7 +852,8 @@ fn expired(seen: &HashMap<String, u64>, merged: &HashMap<String, String>, now: u
 pub fn forget_unseen(settings_key: &str, now: u64) -> Vec<String> {
     let seen = seen_times(settings_key);
     let mut known: HashSet<String> = HashSet::new();
-    for name in DEVICE_SUBKEYS {
+    // Earlier versions could leave Known behind after deleting the last-seen date.
+    for name in DEVICE_SUBKEYS.iter().copied().chain(["Known"]) {
         if let Some(k) = inst::open(HKCU, &sub(settings_key, name), false) {
             // The system sensors keep their place: they are never dated, so never forgotten.
             known.extend(k.values().into_iter().map(|v| v.0).filter(|k| !k.starts_with(crate::sysmon::SYS_PREFIX)));
@@ -708,13 +870,7 @@ pub fn forget_unseen(settings_key: &str, now: u64) -> Vec<String> {
     if gone.is_empty() {
         return gone;
     }
-    for name in DEVICE_SUBKEYS.iter().chain(std::iter::once(&"Seen")) {
-        if let Some(k) = inst::open(HKCU, &sub(settings_key, name), true) {
-            for key in &gone {
-                k.delete_value(key);
-            }
-        }
-    }
+    delete_device_values(settings_key, &gone);
     gone
 }
 
@@ -722,7 +878,7 @@ pub fn forget_unseen(settings_key: &str, now: u64) -> Vec<String> {
 
 /// Menu ids: BASE + device index * STRIDE + one of the item offsets below.
 pub const MENU_BASE: usize = 1000;
-const STRIDE: usize = 48;
+const STRIDE: usize = 56;
 /// Ids of the dynamic "Join with..." submenu: BASE + device index * MERGE_STRIDE + target index.
 /// Kept far above the device ids so a menu command can never be mistaken for a device action.
 pub const MERGE_ID_BASE: usize = 10000;
@@ -759,9 +915,11 @@ const ITEM_CARD_TIME: usize = 36;
 const ITEM_BATTERY_ONLY: usize = 37;
 const ITEM_RISE_CHARGING: usize = 38;
 const ITEM_GLOW: usize = 39;
+const ITEM_BUDS: usize = 48; // + index into BudsStyle::ALL
 const _: () = assert!(ITEM_COLOR_PRESET + PRESETS.len() <= ITEM_HOVER_CARD && ITEM_BATTERY_ONLY < STRIDE && ITEM_KEEP < STRIDE);
 const _: () = assert!(ITEM_THRESHOLD + THRESHOLDS.len() <= ITEM_MOVE_BACK && ITEM_RESET_HISTORY < STRIDE);
 const _: () = assert!(ITEM_RESET_ICON < STRIDE);
+const _: () = assert!(ITEM_BUDS + BudsStyle::ALL.len() <= STRIDE);
 const _: () = assert!(ITEM_CARD_DISMISS_CLICK < STRIDE && ITEM_SAME_NAME_PROMPT < STRIDE);
 
 /// What a device menu item asks for.
@@ -789,6 +947,8 @@ pub enum DeviceAction {
     ToggleBatteryOnly,
     ToggleRiseCharging,
     ToggleGlow,
+    /// How the widget shows earbuds.
+    Buds(BudsStyle),
     /// Stop treating this connection as part of another device (#644).
     Unmerge,
     /// Turn the one-time offer to join same-named connections on / off (global).
@@ -815,6 +975,7 @@ pub fn append_device_menus(
     renamed: &HashSet<String>,
     hidden: &HashSet<String>,
     vertical: bool,
+    units: TemperatureUnit,
     icons: &mut MenuIcons,
 ) {
     unsafe {
@@ -822,9 +983,9 @@ pub fn append_device_menus(
             let Ok(sub) = CreatePopupMenu() else { continue };
             MenuIcons::check_or_icon(sub);
             let id = |item: usize| MENU_BASE + i * STRIDE + item;
-            // A system sensor (CPU, GPU, RAM) has a load, no battery: only what applies to it.
+            // System sensors have their own readings and settings.
             let sys = d.is_system();
-            let state = if sys { d.level() } else { d.charge_text() };
+            let state = if sys { d.level_in(units) } else { d.charge_text() };
             let _ = AppendMenuW(sub, MF_STRING | MF_GRAYED, 0, &hs(&format!("{} - {state}", d.name)));
             let _ = AppendMenuW(sub, MF_SEPARATOR, 0, windows::core::PCWSTR::null());
             let only = battery_only(settings_key, &d.key);
@@ -894,6 +1055,19 @@ pub fn append_device_menus(
                 let n = windows::Win32::UI::WindowsAndMessaging::GetMenuItemCount(Some(sub));
                 let _ = AppendMenuW(sub, MF_STRING | MF_POPUP, colors.0 as usize, &hs(&tr("Icon colour")));
                 icons.set(sub, n as u32, true, glyph::COLOR);
+            }
+            if d.kind == DeviceKind::Earbuds
+                && d.buds.is_some()
+                && let Ok(layouts) = CreatePopupMenu()
+            {
+                let current = buds_style(settings_key, &d.key);
+                for (j, (style, label)) in BudsStyle::ALL.iter().enumerate() {
+                    let check = if *style == current { MF_CHECKED } else { MF_UNCHECKED };
+                    let _ = AppendMenuW(layouts, MF_STRING | check, id(ITEM_BUDS + j), &hs(&tr(label)));
+                }
+                let n = windows::Win32::UI::WindowsAndMessaging::GetMenuItemCount(Some(sub));
+                let _ = AppendMenuW(sub, MF_STRING | MF_POPUP, layouts.0 as usize, &hs(&tr("Earbuds battery layout")));
+                icons.set(sub, n as u32, true, crate::ui::glyph::EARBUDS);
             }
             // The user's own icon overrides the built-in one (#476).
             let _ = AppendMenuW(sub, MF_STRING, id(ITEM_CUSTOM_ICON), &hs(&tr("Custom icon...")));
@@ -1032,7 +1206,6 @@ pub fn append_device_menus(
             }
 
             let n = windows::Win32::UI::WindowsAndMessaging::GetMenuItemCount(Some(menu));
-            let state = if sys { d.level() } else { d.charge_text() };
             let label = if hidden.contains(&d.key) {
                 format!("{}  ({state}, {})", d.name, tr("hidden"))
             } else {
@@ -1089,6 +1262,7 @@ pub fn decode_menu_id(id: usize) -> Option<(usize, DeviceAction)> {
         ITEM_BATTERY_ONLY => DeviceAction::ToggleBatteryOnly,
         ITEM_RISE_CHARGING => DeviceAction::ToggleRiseCharging,
         ITEM_GLOW => DeviceAction::ToggleGlow,
+        i if (ITEM_BUDS..ITEM_BUDS + BudsStyle::ALL.len()).contains(&i) => DeviceAction::Buds(BudsStyle::ALL[i - ITEM_BUDS].0),
         ITEM_UNMERGE => DeviceAction::Unmerge,
         ITEM_SAME_NAME_PROMPT => DeviceAction::ToggleSameNamePrompt,
         ITEM_CUSTOM_ICON => DeviceAction::CustomIcon,
@@ -1109,6 +1283,55 @@ fn hs(s: &str) -> windows::core::HSTRING {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::device::Buds;
+
+    #[test]
+    fn temperature_unit_is_saved_and_defaults_to_celsius() {
+        let key = format!(r"Software\BatteryHubTest-temperature-unit-{}", std::process::id());
+        assert_eq!(temperature_unit(&key), TemperatureUnit::Celsius);
+        assert!(set_temperature_unit(&key, TemperatureUnit::Fahrenheit));
+        assert_eq!(temperature_unit(&key), TemperatureUnit::Fahrenheit);
+        assert!(set_temperature_unit(&key, TemperatureUnit::Celsius));
+        assert_eq!(temperature_unit(&key), TemperatureUnit::Celsius);
+        assert!(inst::delete_tree(HKCU, &key));
+    }
+
+    #[test]
+    fn level_bands_follow_the_warning_level() {
+        assert_eq!(band_of(15, 15), LevelBand::Low);
+        assert_eq!(band_of(16, 15), LevelBand::Mid);
+        assert_eq!(band_of(30, 15), LevelBand::Mid);
+        assert_eq!(band_of(31, 15), LevelBand::High);
+        assert_eq!(band_of(0, 15), LevelBand::Low);
+        assert_eq!(band_of(40, 20), LevelBand::Mid);
+        assert_eq!(band_of(41, 20), LevelBand::High);
+        // Warning at 50%: yellow up to 100%, never green.
+        assert_eq!(band_of(100, 50), LevelBand::Mid);
+    }
+
+    #[test]
+    fn no_band_on_power_or_without_a_level() {
+        let d = |percent, charging, connected| DeviceStatus { percent, charging, connected, ..Default::default() };
+        assert_eq!(level_band(&d(50, false, true), 15), Some(LevelBand::High));
+        assert_eq!(level_band(&d(10, true, true), 15), None);
+        assert_eq!(level_band(&d(10, false, false), 15), None);
+        assert_eq!(level_band(&d(-1, false, true), 15), None);
+        assert_eq!(level_band(&DeviceStatus { full: true, ..d(100, false, true) }, 15), None);
+    }
+
+    #[test]
+    fn each_bud_has_its_own_band() {
+        let buds = |left, right, right_charging| DeviceStatus {
+            connected: true,
+            percent: i32::min(left, right),
+            buds: Some(Buds { left, right, right_charging, ..Default::default() }),
+            ..Default::default()
+        };
+        assert_eq!(bud_bands(&buds(50, 10, false), 15), Some((Some(LevelBand::High), Some(LevelBand::Low))));
+        assert_eq!(bud_bands(&buds(50, 10, true), 15), Some((Some(LevelBand::High), None)));
+        assert_eq!(bud_bands(&buds(50, -1, false), 15), Some((Some(LevelBand::High), None)));
+        assert_eq!(bud_bands(&DeviceStatus { connected: true, percent: 50, ..Default::default() }, 15), None);
+    }
 
     #[test]
     fn card_on_click_does_not_depend_on_hover_mode() {
@@ -1181,6 +1404,7 @@ mod tests {
         assert_eq!(decode_menu_id(MENU_BASE + 2 * STRIDE + ITEM_CARD_DISMISS_CLICK), Some((2, DeviceAction::CardDismiss(CardDismiss::OutsideClick))));
         assert_eq!(decode_menu_id(MENU_BASE + STRIDE + ITEM_BATTERY_ONLY), Some((1, DeviceAction::ToggleBatteryOnly)));
         assert_eq!(decode_menu_id(MENU_BASE + ITEM_RED_ICON), Some((0, DeviceAction::ToggleRedIcon)));
+        assert_eq!(decode_menu_id(MENU_BASE + STRIDE + ITEM_BUDS + 3), Some((1, DeviceAction::Buds(BudsStyle::Lines))));
         assert_eq!(decode_menu_id(MENU_BASE + ITEM_THRESHOLD + THRESHOLDS.len()), None);
         assert_eq!(decode_menu_id(MENU_BASE + ITEM_UNMERGE), Some((0, DeviceAction::Unmerge)));
         assert_eq!(decode_menu_id(MENU_BASE + ITEM_SAME_NAME_PROMPT), Some((0, DeviceAction::ToggleSameNamePrompt)));
@@ -1205,6 +1429,35 @@ mod tests {
         assert_eq!(resolve_merged(&map, "a"), "c");
         assert_eq!(resolve_merged(&map, "c"), "c");
         assert_eq!(resolve_merged(&map, "x"), "x"); // a cycle does not loop forever
+    }
+
+    #[test]
+    fn separating_gives_back_what_the_join_moved() {
+        let key = format!("Software\\BatteryHubTest-join-{}", std::process::id());
+        let set = |name: &str, device: &str, v: &str| inst::create(HKCU, &sub(&key, name)).unwrap().set_string(device, v);
+        let get = |name: &str, device: &str| inst::open(HKCU, &sub(&key, name), false).and_then(|k| k.get(device));
+        set("Known", "mouse", "a mouse");
+        set("Known", "keys", "a keyboard");
+        set("IconColor", "mouse", "red");
+        assert!(set_buds_style(&key, "mouse", BudsStyle::Bars));
+        set("Names", "keys", "My keys");
+        move_device_settings(&key, "mouse", "keys");
+        set_merged(&key, "mouse", "keys");
+        assert_eq!((get("IconColor", "keys").as_deref(), get("IconColor", "mouse")), (Some("red"), None));
+        assert_eq!(buds_style(&key, "keys"), BudsStyle::Bars);
+        set("Known", "keys", "a mouse"); // read while joined
+        clear_merged(&key, "mouse");
+        restore_device_settings(&key, "mouse", "keys");
+        assert_eq!(get("IconColor", "mouse").as_deref(), Some("red"));
+        assert_eq!(get("IconColor", "keys"), None);
+        assert_eq!(get("Names", "keys").as_deref(), Some("My keys"));
+        assert_eq!(get("Known", "keys").as_deref(), Some("a keyboard"));
+        assert_eq!(get("Known", "mouse").as_deref(), Some("a mouse"));
+        assert_eq!(buds_style(&key, "mouse"), BudsStyle::Bars);
+        assert_eq!(buds_style(&key, "keys"), BudsStyle::default());
+        forget_device(&key, "mouse");
+        assert_eq!(buds_style(&key, "mouse"), BudsStyle::default());
+        assert!(inst::delete_tree(HKCU, &key));
     }
 
     #[test]
@@ -1274,6 +1527,44 @@ mod tests {
         forget_device(sk, "x");
         assert_eq!(battery_alerts(sk, "x"), Default::default());
         assert!(inst::delete_tree(HKCU, sk));
+    }
+
+    #[test]
+    fn expired_devices_are_removed_from_known_and_seen() {
+        let sk = format!(r"Software\BatteryHub-Test-Forget-{}", std::process::id());
+        let now = FORGET_SECS + 2;
+        assert!(set_known(&sk, "old", "Old mouse"));
+        assert!(set_known(&sk, "recent", "Recent mouse"));
+        assert!(set_known(&sk, "undated", "Undated mouse"));
+        assert!(mark_seen(&sk, &["old".into()], 1));
+        assert!(mark_seen(&sk, &["recent".into()], now));
+
+        let gone = forget_unseen(&sk, now);
+        assert_eq!(seen_times(&sk).get("undated"), Some(&now));
+        assert!(mark_seen(&sk, &["recent".into()], now + 1));
+        let gone_later = forget_unseen(&sk, now + FORGET_SECS + 1);
+        let remaining_known = known(&sk);
+        let remaining_seen = seen_times(&sk);
+        assert!(inst::delete_tree(HKCU, &sk));
+        assert_eq!(gone, vec!["old".to_string()]);
+        assert_eq!(gone_later, vec!["undated".to_string()]);
+        assert_eq!(remaining_known, vec![("recent".into(), "Recent mouse".into())]);
+        assert_eq!(remaining_seen, HashMap::from([("recent".into(), now + 1)]));
+    }
+
+    #[test]
+    fn legacy_receiver_binding_is_kept_for_the_original_receiver_only() {
+        let sk = format!(r"Software\BatteryHub-Test-ReceiverKeys-{}", std::process::id());
+        let first = "niceboy:fa02:container:a";
+        let second = "niceboy:fa02:container:b";
+        assert!(uses_legacy_receiver_key(&sk, "niceboy:fa02", first, true));
+        assert!(!uses_legacy_receiver_key(&sk, "niceboy:fa02", second, false));
+        assert!(!uses_legacy_receiver_key(&sk, "niceboy:fa02", second, true));
+        assert!(uses_legacy_receiver_key(&sk, "niceboy:fa02", first, false));
+
+        assert!(!uses_legacy_receiver_key(&sk, "ajazz:5c2f", "ajazz:5c2f:container:a", false));
+        assert!(!uses_legacy_receiver_key(&sk, "ajazz:5c2f", "ajazz:5c2f:container:b", true));
+        assert!(inst::delete_tree(HKCU, &sk));
     }
 
     #[test]

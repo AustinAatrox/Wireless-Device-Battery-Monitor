@@ -10,6 +10,7 @@ pub mod cardfx;
 pub mod custom_icon;
 pub mod dashboard;
 pub mod device;
+pub mod dpi_inline;
 pub mod drivers;
 pub mod gui;
 pub mod hid;
@@ -25,6 +26,7 @@ pub mod stats;
 pub mod sysmon;
 pub mod tray_probe;
 pub mod ui;
+pub mod window_results;
 pub mod update;
 pub mod util;
 

@@ -16,16 +16,26 @@
 //!
 //! With the mouse off the receiver answers with a short frame (LL = 1, FF): shown as disconnected.
 //! Only this read is sent; nothing is written to the mouse.
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
 use crate::device::{DeviceKind, DeviceStatus, PollContext};
 use crate::hid::{self, HidColl, HidDev};
 use crate::util::{Deadline, hex4, sleep_ms};
 
 const VID: u16 = 0x3837;
-const RECEIVERS: [u16; 5] = [0x1014, 0x1018, 0x1016, 0x102C, 0x102D];
+/// 101C / 101D (V7 Pro): the same frame in battery-hub's table of M HUB's newer mice.
+const RECEIVERS: [u16; 7] = [0x1014, 0x1018, 0x1016, 0x102C, 0x102D, 0x101C, 0x101D];
 const CABLE: u16 = 0x4028;
 const REPORT: u8 = 0x4D;
 const CMD_INFO: u16 = 0x0900;
 const DATA: usize = 8;
+
+/// These receivers report dock charging through the existing device-info read.
+/// They stay plugged in when charging starts, so Windows sends no device-change event.
+pub fn is_receiver(vid: u16, pid: u16) -> bool {
+    vid == VID && RECEIVERS.contains(&pid)
+}
 
 fn xor(b: &[u8], from: usize, to: usize) -> u8 {
     b[from..=to].iter().fold(0, |a, &x| a ^ x)
@@ -38,7 +48,7 @@ pub fn request() -> [u8; 64] {
     r
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Info {
     /// Level, charging.
     Battery(i32, bool),
@@ -93,7 +103,60 @@ fn read(c: &HidColl) -> Option<Info> {
     None
 }
 
+/// K87 V3 keyboard receiver (#273): the same device-info read on FF80:0001, as the original C++
+/// BatteryHub does it (GPL-3.0, src/drivers/mchose_modern.cpp), at most every KEYBOARD_EVERY.
+const K87: u16 = 0x1015;
+const KEYBOARD_EVERY: Duration = Duration::from_secs(3 * 60);
+static K87_LAST: Mutex<Option<(Instant, Option<Info>)>> = Mutex::new(None);
+
+/// A keyboard reply: as decode(), but its data block is longer and starts `37 38 23 20`.
+pub fn decode_keyboard(r: &[u8]) -> Option<Info> {
+    let info = decode(r)?;
+    let len = r[3] as usize;
+    let keyboard = len >= 20 && r[DATA + 2..DATA + 4] == [0x23, 0x20];
+    (len == 1 || keyboard).then_some(info)
+}
+
+fn poll_k87(ctx: &mut PollContext) {
+    if ctx.is_claimed(VID, K87) {
+        return;
+    }
+    let mut colls = ctx.find(VID, K87, |c| c.page() == 0xFF80 && c.usage() == 0x0001 && c.in_len() == 64 && c.out_len() == 64);
+    colls.retain(|c| hid::product_string(c).trim() != crate::drivers::mchose_qhw::PRODUCT);
+    let Some(first) = colls.first() else { return };
+    let mut last = K87_LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let (at, info) = match &*last {
+        Some((at, info)) if at.elapsed() < KEYBOARD_EVERY => (*at, info.clone()),
+        _ => {
+            let info = colls.iter().find_map(|c| {
+                let d = HidDev::open(c)?;
+                d.ask(&request(), 1000, decode_keyboard)
+            });
+            let at = Instant::now();
+            *last = Some((at, info.clone()));
+            (at, info)
+        }
+    };
+    let name = hid::product_string(first);
+    let name = name.trim().trim_end_matches(" 2.4G");
+    let base = DeviceStatus {
+        key: format!("mchose:3837:{}", hex4(K87)),
+        name: if name.is_empty() { "MCHOSE K87 V3".into() } else { name.to_string() },
+        kind: DeviceKind::Keyboard,
+        via: "2.4 GHz receiver".into(),
+        hw: Some((VID, K87)),
+        grace_sec: 1800,
+        ..Default::default()
+    };
+    let s = match info {
+        Some(Info::Battery(percent, charging)) => DeviceStatus { percent, charging, measured_at: crate::device::measurement_time(at), ..base },
+        _ => DeviceStatus { asleep: true, ..base },
+    };
+    ctx.add(s, VID, K87);
+}
+
 pub fn poll(ctx: &mut PollContext) {
+    poll_k87(ctx);
     for pid in RECEIVERS.into_iter().chain([CABLE]) {
         if ctx.is_claimed(VID, pid) {
             continue;

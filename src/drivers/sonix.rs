@@ -20,16 +20,75 @@
 //!
 //!   request  AA 10 18 00 ...
 //!   reply    55 10 18 00 00 ... [25] = level %, [26] = 1 full on the cable, 2 charging
+//!
+//! That is the first third of the vendors' 56-byte transfer. All of it is sent, as BatteryMonitor
+//! does (github.com/JKWTCN/BatteryMonitor, MIT, AulaHidProvider.cpp, tested there on an F87 Pro V2):
+//! `AA 10 18 18`, then `AA 10 08 30 00 00 01` (the last one flagged). It is also asked when 20 01
+//! says 0, and once it has answered it is asked first. Both are for an F87 Pro V2 that BatteryHub
+//! saw only now and then (Discord, 2026-11-29); not yet confirmed on that keyboard.
+//!
+//! Receivers that only know the device-info read (AJAZZ / EWEADN / Vega 108 receivers, the Epomaker
+//! TH65's): 0C45:FEF9 / FEFA / FEFD / 8012, from BrimDeck's table (SonixQuery.cs, from the vendors'
+//! web drivers). With 65-byte reports one request asks for all of it: `AA 10 38 00 00 00 01`. Not
+//! tried on hardware here: listed only once they answer.
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use crate::device::{DeviceKind, DeviceStatus, PollContext};
 use crate::hid::{self, HidColl, HidDev};
 use crate::util::{Deadline, hex4};
 
-const DONGLES: [(u16, u16); 3] = [(0x05AC, 0x024F), (0x0C45, 0xFEFE), (0x0C45, 0xFDFD)];
-const IFACE: i32 = 3;
+/// (vid, pid, interface); -1 = the FF60:0061 collection on any interface. The first three are the
+/// documented dongles; the others are the list of the original C++ BatteryHub 1.1.1 (GPL-3.0,
+/// src/drivers/sonix.cpp), most of them marked there as untested on hardware. 342D:E411 is not here:
+/// gsky.rs reads it.
+const DONGLES: [(u16, u16, i32); 40] = [
+    (0x05AC, 0x024F, 3),
+    (0x0C45, 0xFEFE, 3),
+    (0x0C45, 0xFDFD, 3),
+    (0x342D, 0xE479, -1), // EPOMAKER P75
+    (0x342D, 0xE489, 2),  // EPOMAKER Galaxy100
+    (0x342D, 0xE485, -1), // Royal Kludge R75
+    (0x342D, 0xE4BC, -1), // Redragon Arlokks K742B
+    (0x342D, 0xE4C2, -1), // M1 V5 VIA
+    (0x342D, 0xE407, -1), // Lucky65V2
+    (0x388D, 0x0003, -1), // Lofree Flow2
+    (0x0DB0, 0x0CA0, -1), // MSI FORGE TKL W
+    (0x36B0, 0x30BD, -1), // Essential75
+    (0x342D, 0xE51A, -1), // NUT65
+    (0x342D, 0xE487, -1), // RK 2.4G Dongle
+    (0x342D, 0xE537, -1), // WEIKAV MAX102
+    (0x19F5, 0x3245, -1), // NuPhy Air75 V2
+    (0x362D, 0xD028, -1), // SKN Qinglong
+    (0x362D, 0xD030, -1), // Lemokey Link
+    (0x362D, 0xD101, -1), // Wireless Link
+    (0x342D, 0xE49F, -1), // Spade65
+    (0x0DB0, 0x8A8F, -1), // MSI FORGE GK600 TKL
+    (0x373B, 0x111F, -1), // ATK A87 Pro
+    (0x55D4, 0x0664, -1), // W-SOFLE
+    (0xFFFE, 0x003D, -1), // CM81 Zeno
+    (0xFFFE, 0x0047, -1), // Vortex NS75
+    (0x373B, 0x1053, -1), // MAD60
+    (0x6D66, 0x8888, -1), // Zoom75 (#42)
+    (0x373B, 0x1151, -1), // ATK A98 Pro
+    (0x373B, 0x1193, -1), // REKT Hiro 60
+    (0x373B, 0x11FF, -1), // ATK YOGO 75 PRO
+    (0x6D66, 0x8572, -1), // Meletrix Zoom64
+    (0x36B0, 0x3122, -1), // CIDOO QK104 PRO
+    (0x342D, 0xE4C5, -1), // M1 V5 VIA 2.4G
+    (0x342D, 0xE471, -1), // EPOMAKER TIDE 75
+    (0x19F5, 0x32F5, -1), // NuPhy Halo75 V2
+    (0x36B0, 0x3035, -1), // CIDOO QK61
+    (0x36B0, 0x3005, -1), // Linky87, "RS 8" (#135)
+    (0x342D, 0xEA80, -1), // IO Custom 68 (#658)
+    (0x36B0, 0x2003, -1), // wireless 2.4G dongle
+    (0x362D, 0xD107, -1), // JZM5
+];
 const LEN: usize = 32;
 const REPLY_MS: u64 = 800;
 /// Only this receiver also gets the second read below.
 const INFO_DONGLE: (u16, u16) = (0x0C45, 0xFEFE);
+/// The second read has answered since the start.
+static INFO_ANSWERS: AtomicBool = AtomicBool::new(false);
 
 /// The output report, report id 0 first.
 pub fn request() -> [u8; LEN + 1] {
@@ -47,10 +106,14 @@ pub fn parse(r: &[u8]) -> Option<u8> {
 
 /// The second read on 0C45:FEFE, for keyboards that do not answer 20 01 (AULA F87 Pro V2, IO
 /// Type 84 Pro): the vendors' web drivers' device info, first packet only.
-pub fn info_request() -> [u8; LEN + 1] {
-    let mut r = [0u8; LEN + 1];
-    r[1..4].copy_from_slice(&[0xAA, 0x10, 0x18]);
-    r
+pub fn info_requests() -> [[u8; LEN + 1]; 3] {
+    // (length, offset, last one)
+    [(24, 0, 0), (24, 24, 0), (8, 48, 1)].map(|(len, at, last)| {
+        let mut r = [0u8; LEN + 1];
+        r[1..5].copy_from_slice(&[0xAA, 0x10, len, at]);
+        r[7] = last;
+        r
+    })
 }
 
 /// `(level, on external power)` from `55 10 18 00 00 ..`: byte 25 level, byte 26 1 / 2 on power.
@@ -73,18 +136,34 @@ fn query(d: &HidDev) -> Option<u8> {
     None
 }
 
+/// The second read: the level is in the first reply, the other two requests end the transfer.
+fn read_info(d: &HidDev) -> Option<(u8, bool)> {
+    let [first, rest @ ..] = info_requests();
+    let reply = |r: &[u8]| r.starts_with(&[0x55, 0x10]).then(|| r.to_vec());
+    let head = d.ask(&first, REPLY_MS, reply).or_else(|| d.ask(&first, REPLY_MS, reply))?;
+    for r in rest {
+        d.ask(&r, REPLY_MS, reply);
+    }
+    parse_info(&head).map(|(level, power)| (level as u8, power))
+}
+
 /// `(level, charging)`; level 0 = keyboard off, out of range or not in 2.4G mode.
 fn read(c: &HidColl) -> Option<(u8, bool)> {
     let d = HidDev::open(c)?;
+    let info = (c.vid, c.pid) == INFO_DONGLE;
+    if info && INFO_ANSWERS.load(Ordering::Relaxed) {
+        return read_info(&d);
+    }
     // The first request can go unanswered while the 2.4 GHz link wakes up.
-    if let Some(level) = query(&d).or_else(|| query(&d)) {
-        return Some((level, false));
+    let basic = query(&d).or_else(|| query(&d)).map(|level| (level, false));
+    if !info || basic.is_some_and(|b| b.0 > 0) {
+        return basic;
     }
-    if (c.vid, c.pid) != INFO_DONGLE {
-        return None;
+    let second = read_info(&d);
+    if second.is_some() {
+        INFO_ANSWERS.store(true, Ordering::Relaxed);
     }
-    let ask = || d.ask(&info_request(), REPLY_MS, parse_info);
-    ask().or_else(ask).map(|(level, power)| (level as u8, power))
+    second.or(basic)
 }
 
 fn name(c: &HidColl) -> String {
@@ -93,13 +172,57 @@ fn name(c: &HidColl) -> String {
     if n.is_empty() || n.eq_ignore_ascii_case("usb dongle") || n.to_ascii_lowercase().ends_with("dongle") { "Wireless keyboard".into() } else { n.to_string() }
 }
 
+const INFO_ONLY: [u16; 4] = [0xFEF9, 0xFEFA, 0xFEFD, 0x8012];
+
+/// The whole device info in one 65-byte report (report id 0 first).
+fn info_request_long() -> [u8; 65] {
+    let mut r = [0u8; 65];
+    r[1..4].copy_from_slice(&[0xAA, 0x10, 0x38]);
+    r[7] = 0x01;
+    r
+}
+
+fn poll_info_only(ctx: &mut PollContext) {
+    for pid in INFO_ONLY {
+        if ctx.is_claimed(0x0C45, pid) {
+            continue;
+        }
+        let colls = ctx.find(0x0C45, pid, |c| {
+            c.iface == 3 && c.page() == 0xFF60 && c.usage() == 0x0061 && matches!(c.out_len(), 33 | 65) && c.in_len() == c.out_len()
+        });
+        let found = colls.iter().find_map(|c| {
+            let d = HidDev::open(c)?;
+            let reading = if c.out_len() == 33 {
+                read_info(&d)
+            } else {
+                d.ask(&info_request_long(), REPLY_MS, parse_info).map(|(level, power)| (level as u8, power))
+            };
+            reading.map(|r| (c, r))
+        });
+        let Some((c, (level, charging))) = found else { continue };
+        let s = DeviceStatus {
+            key: format!("sonix:0c45:{}", hex4(pid)),
+            name: name(c),
+            kind: DeviceKind::Keyboard,
+            via: "2.4 GHz receiver".into(),
+            hw: Some((0x0C45, pid)),
+            grace_sec: 1800,
+            percent: i32::from(level),
+            charging,
+            ..Default::default()
+        };
+        ctx.add(s, 0x0C45, pid);
+    }
+}
+
 pub fn poll(ctx: &mut PollContext) {
-    for (vid, pid) in DONGLES {
+    poll_info_only(ctx);
+    for (vid, pid, iface) in DONGLES {
         if ctx.is_claimed(vid, pid) {
             continue;
         }
         let colls = ctx.find(vid, pid, |c| {
-            c.iface == IFACE && c.page() == 0xFF60 && c.usage() == 0x0061 && c.out_len() as usize == LEN + 1 && c.in_len() as usize == LEN + 1
+            (iface < 0 || c.iface == iface) && c.page() == 0xFF60 && c.usage() == 0x0061 && c.out_len() as usize == LEN + 1 && c.in_len() as usize == LEN + 1
         });
         let Some((c, (level, charging))) = colls.iter().find_map(|c| read(c).map(|l| (c, l))) else { continue };
         let base = DeviceStatus {
@@ -131,7 +254,10 @@ mod tests {
 
     #[test]
     fn device_info() {
-        assert_eq!(info_request()[..5], [0x00, 0xAA, 0x10, 0x18, 0x00]);
+        let [first, second, last] = info_requests();
+        assert_eq!(first[..8], [0x00, 0xAA, 0x10, 24, 0, 0, 0, 0]);
+        assert_eq!(second[..8], [0x00, 0xAA, 0x10, 24, 24, 0, 0, 0]);
+        assert_eq!(last[..8], [0x00, 0xAA, 0x10, 8, 48, 0, 0, 1]);
         let mut r = [0u8; 32];
         r[..3].copy_from_slice(&[0x55, 0x10, 0x18]);
         r[25] = 0x27; // the IO Type 84 Pro owner's 39 %
@@ -144,7 +270,7 @@ mod tests {
         r[1] = 0x01; // the echo of 20 01 on this report
         assert_eq!(parse_info(&r), None);
         assert_eq!(parse_info(&r[..20]), None);
-        assert_eq!(parse_info(&info_request()[1..]), None);
+        assert_eq!(parse_info(&first[1..]), None);
     }
 
     #[test]

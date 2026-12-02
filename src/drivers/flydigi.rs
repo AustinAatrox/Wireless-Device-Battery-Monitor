@@ -23,7 +23,10 @@ use crate::hid::{HidColl, HidDev};
 use crate::util::Deadline;
 
 const VID: u16 = 0x37D7;
-const PIDS: [u16; 2] = [0x2502, 0x2401];
+/// The Apex 5 (2501) takes its commands on output report 03; ids and layout from the original C++
+/// BatteryHub (GPL-3.0, src/drivers/flydigi.cpp, after SDL and HaloBattery #191).
+const PIDS: [u16; 3] = [0x2502, 0x2401, APEX5];
+const APEX5: u16 = 0x2501;
 const CMD_ARCH: u8 = 0x07;
 const CMD_INFO: u8 = 0x01;
 
@@ -46,6 +49,7 @@ fn model(id: u8) -> Option<(&'static str, i32, i32)> {
         149 => Some(("Flydigi Apex 6", 10, 10)),
         150 | 152 => Some(("Flydigi Apex 6 Pro", 10, 10)),
         130 => Some(("Flydigi Vader 5 Pro", 20, 5)),
+        128 | 129 | 133..=135 => Some(("Flydigi Apex 5", 20, 5)),
         _ => None,
     }
 }
@@ -83,8 +87,9 @@ pub fn parse_info(r: &[u8], new_arch: bool) -> Option<Reading> {
 }
 
 fn ask(d: &HidDev, cmd: u8, param: u8) -> Option<Vec<u8>> {
+    let report = if d.coll().pid == APEX5 { 0x03 } else { 0x00 };
     d.flush();
-    if !d.write(&[0x00, 0x5A, 0xA5, cmd, param, 0x00]) {
+    if !d.write(&[report, 0x5A, 0xA5, cmd, param, 0x00]) {
         return None;
     }
     let end = Deadline::in_ms(800);
@@ -120,7 +125,12 @@ fn poll_one(ctx: &mut PollContext, pid: u16) {
     }
     let base = DeviceStatus {
         key: format!("flydigi:{}", crate::util::hex4(pid).to_lowercase()),
-        name: if pid == 0x2401 { "Flydigi Vader 5 Pro" } else { "Flydigi Apex 6" }.into(),
+        name: match pid {
+            0x2401 => "Flydigi Vader 5 Pro",
+            APEX5 => "Flydigi Apex 5",
+            _ => "Flydigi Apex 6",
+        }
+        .into(),
         kind: DeviceKind::Gamepad,
         via: "2.4 GHz receiver".into(),
         hw: Some((VID, pid)),
@@ -185,7 +195,8 @@ mod tests {
 
     #[test]
     fn rejected() {
-        assert_eq!(parse_info(&info(128, 1, 0x05), true), None); // Apex 5 model id
+        assert_eq!(parse_info(&info(128, 1, 0x05), true).map(|r| r.percent), Some(100)); // Apex 5
+        assert_eq!(parse_info(&info(200, 1, 0x05), true), None); // unknown model id
         assert_eq!(parse_info(&info(149, 1, 0x35), true), None); // unknown status
         assert_eq!(parse_info(&info(149, 1, 0x0B), true), None); // level out of range
         let mut other = info(149, 1, 0x05);

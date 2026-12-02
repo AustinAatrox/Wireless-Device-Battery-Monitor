@@ -9,6 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use batteryhub::i18n::{tr, trf};
 use batteryhub::install::{self as inst, Edition, HKCU, Log};
 
 // ---- options -----------------------------------------------------------------------------------
@@ -314,34 +315,34 @@ pub fn install(ed: &Edition, payload: &[u8], log: &Log, st: &State, c: &Choices,
         Plan::Downgrade(v) => format!("Going back from v{v}"),
     };
     log.step(format!("{what}: {} v{}", ed.name, inst::VERSION));
-    progress(0.02, "Closing BatteryHub if it is running");
+    progress(0.02, &tr("Closing BatteryHub if it is running"));
     let dir = if st.installed { st.dir.clone() } else { ed.default_dir() };
     let exe = dir.join(ed.exe);
     let was_running = inst::stop_running(ed, &exe, log);
 
-    progress(0.12, "Preparing the install folder");
+    progress(0.12, &tr("Preparing the install folder"));
     if !dir.exists() {
         std::fs::create_dir_all(&dir).map_err(|e| format!("Cannot create {}: {e}", dir.display()))?;
         log.ok(format!("Created {}", dir.display()));
     }
 
-    progress(0.15, "Installing the program file");
+    progress(0.15, &tr("Installing the program file"));
     log.detail(format!("start menu shortcut before: {}, desktop shortcut before: {}", st.start_menu, st.desktop));
     if st.installed {
         log.detail(format!("old: {} (v{})", exe.display(), st.version.as_deref().unwrap_or("?")));
     }
-    inst::install_file(&exe, payload, log, &|f| progress(0.15 + 0.5 * f, "Installing the program file"))?;
+    inst::install_file(&exe, payload, log, &|f| progress(0.15 + 0.5 * f, &tr("Installing the program file")))?;
     created.push(format!("program   {}", exe.display()));
 
-    progress(0.68, "Registering BatteryHub in Windows Settings");
+    progress(0.68, &tr("Registering BatteryHub in Windows Settings"));
     save_info(ed, log, &dir, &mut created);
     register_app(ed, log, &dir, &exe, &mut created)?;
 
-    progress(0.85, "Creating shortcuts");
+    progress(0.85, &tr("Creating shortcuts"));
     shortcut(log, &ed.start_menu_shortcut(), &exe, c.start_menu, ed.description, &mut created);
     shortcut(log, &ed.desktop_shortcut(), &exe, c.desktop, ed.description, &mut created);
 
-    progress(0.93, "Setting up autostart");
+    progress(0.93, &tr("Setting up autostart"));
     set_autostart(ed, log, &exe, c.autostart, &mut created);
 
     // A new installation (not an update): the program says once that it is free.
@@ -351,7 +352,7 @@ pub fn install(ed: &Edition, payload: &[u8], log: &Log, st: &State, c: &Choices,
         k.set_string("FreeNotice", "1");
     }
     if c.launch || was_running {
-        progress(0.97, "Starting BatteryHub");
+        progress(0.97, &tr("Starting BatteryHub"));
         // The updated program says "Update finished: vOLD -> vNEW" once when it starts.
         if let (true, Some(old), Some(k)) = (c.notify, &st.version, inst::create(HKCU, ed.settings_key))
             && old != inst::VERSION
@@ -360,7 +361,7 @@ pub fn install(ed: &Edition, payload: &[u8], log: &Log, st: &State, c: &Choices,
         }
         launch(ed, log, &exe);
     }
-    progress(1.0, "Done");
+    progress(1.0, &tr("Done"));
     Ok(created)
 }
 
@@ -370,18 +371,18 @@ pub fn install(ed: &Edition, payload: &[u8], log: &Log, st: &State, c: &Choices,
 /// (same key, so no duplicate) and the shortcuts; settings and history are kept.
 pub fn install_release(log: &Log, r: &batteryhub::update::Release, c: &Choices, progress: Progress) -> Result<(), String> {
     log.step(format!("Installing v{} from GitHub", r.version));
-    progress(0.05, &format!("Downloading v{}", r.version));
+    progress(0.05, &trf("Downloading {version}", &[("version", &format!("v{}", r.version))]));
     let setup = batteryhub::update::download(r)?;
-    log.ok(format!("Downloaded and verified {}", setup.path.display()));
-    progress(0.45, &format!("Running the setup of v{}", r.version));
+    log.ok(format!("Downloaded and verified {}", setup.path().display()));
+    progress(0.45, &trf("Running the setup of {version}", &[("version", &format!("v{}", r.version))]));
     let yes = |b: bool| if b { "yes" } else { "no" };
     let mut args =
         vec!["/install".to_string(), "/S".into(), format!("/autostart={}", yes(c.autostart)), format!("/desktop={}", yes(c.desktop)), "/nonotify".into()];
     if !c.launch {
         args.push("/nolaunch".into());
     }
-    log.info(format!("{} {}", setup.path.display(), args.join(" ")));
-    let path = setup.path.clone();
+    log.info(format!("{} {}", setup.path().display(), args.join(" ")));
+    let path = setup.path().to_path_buf();
     let mut child = {
         use std::os::windows::process::CommandExt;
         // The file stays locked against changes until the process has started.
@@ -397,7 +398,7 @@ pub fn install_release(log: &Log, r: &batteryhub::update::Release, c: &Choices, 
     if !status.success() {
         return Err(format!("The setup of v{} reported an error (exit code {:?}).", r.version, status.code()));
     }
-    progress(1.0, "Done");
+    progress(1.0, &tr("Done"));
     Ok(())
 }
 
@@ -523,18 +524,18 @@ pub fn uninstall(ed: &Edition, log: &Log, st: &State, purge: bool, progress: Pro
     let mut removed = Vec::new();
     let mut errors: Vec<String> = Vec::new();
     log.step(format!("Uninstalling {}", ed.name));
-    progress(0.05, "Closing BatteryHub");
+    progress(0.05, &tr("Closing BatteryHub"));
     inst::stop_running(ed, &st.exe, log);
     if !inst::processes_running(&st.exe).is_empty() {
-        errors.push("BatteryHub is still running and could not be closed.".into());
+        errors.push(tr("BatteryHub is still running and could not be closed."));
     }
 
-    progress(0.25, "Removing autostart entries");
+    progress(0.25, &tr("Removing autostart entries"));
     if let Err(e) = remove_autostart(ed, &st.exe, log, &mut removed) {
         errors.push(e);
     }
 
-    progress(0.4, "Removing shortcuts");
+    progress(0.4, &tr("Removing shortcuts"));
     for lnk in [ed.desktop_shortcut(), ed.start_menu_shortcut()] {
         if let Err(e) = remove_file(log, &lnk, &mut removed, "shortcut ") {
             errors.push(e);
@@ -542,7 +543,7 @@ pub fn uninstall(ed: &Edition, log: &Log, st: &State, purge: bool, progress: Pro
     }
     remove_dir_if_empty(log, &Edition::start_menu_folder(), &mut removed);
 
-    progress(0.55, "Removing program files");
+    progress(0.55, &tr("Removing program files"));
     if let Err(e) = remove_file(log, &st.exe, &mut removed, "program  ") {
         errors.push(e);
     }
@@ -550,7 +551,7 @@ pub fn uninstall(ed: &Edition, log: &Log, st: &State, purge: bool, progress: Pro
     remove_dir_if_empty(log, &st.dir, &mut removed);
     remove_dir_if_empty(log, &Edition::root_dir(), &mut removed);
 
-    progress(0.75, if purge { "Removing settings and battery history" } else { "Keeping your settings and battery history" });
+    progress(0.75, &if purge { tr("Removing settings and battery history") } else { tr("Keeping your settings and battery history") });
     if purge {
         if inst::open(HKCU, ed.settings_key, false).is_some() && inst::delete_tree(HKCU, ed.settings_key) {
             log.ok(format!("Deleted HKCU\\{}", ed.settings_key));
@@ -583,11 +584,11 @@ pub fn uninstall(ed: &Edition, log: &Log, st: &State, purge: bool, progress: Pro
         }
     }
 
-    progress(0.9, "Cleaning up");
+    progress(0.9, &tr("Cleaning up"));
     if owns_legacy_installation(ed) {
         remove_legacy(log, &mut removed);
     }
-    progress(1.0, "Done");
+    progress(1.0, &tr("Done"));
     if errors.is_empty() { Ok(removed) } else { Err(errors.join("\n")) }
 }
 

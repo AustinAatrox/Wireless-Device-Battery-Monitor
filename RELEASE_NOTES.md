@@ -1,4 +1,4 @@
-# BatteryHub v2.0 (Rust)
+# BatteryHub v2.3.1 (Rust)
 
 An ultra-lightweight Rust implementation of BatteryHub for Windows, a recode of [krisgfx9/Wireless-Device-Battery-Monitor](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor). All credit for the original idea, look and device protocols goes to the original project.
 
@@ -6,10 +6,146 @@ An ultra-lightweight Rust implementation of BatteryHub for Windows, a recode of 
 
 | File | |
 |---|---|
-| `BatteryHub-Taskbar-Setup-v2.0.exe` | Setup: Install / Update / Uninstall |
+| `BatteryHub-Taskbar-Setup-v2.3.1.exe` | Setup: Install / Update / Uninstall |
 | `SHA256SUMS.txt` | Checksum |
 
 Already installed? Use *Check for updates...* in the right-click menu (v1.1 and later), or run the new setup and click **Update**. Your settings and autostart choice are kept.
+
+## New in v2.3.1
+
+### Fixed
+
+- **CPU temperature** showed a constant 17 °C on boards that expose a single fixed thermal zone. A zone below 25 °C, or one that never changes for 10 minutes, is no longer taken for the processor, so the CPU temperature simply does not show there (many desktops give Windows no processor temperature).
+
+### Added
+
+- **Ring style and temperatures:** switching a temperature on no longer takes the processor's ring away. The load keeps its ring and the temperature gets a ring of its own, filled from 0 to 100 °C (red from 80 °C), with the reading beside it.
+
+## New in v2.3
+
+### Added
+
+- **Razer mice: DPI on the hover card.** The mouse's on-board stages show as chips with the one in use highlighted; a left click switches to a stage, a right click → *Modify DPI* edits its value (100–20000, stored on the mouse). By [gyq180](https://github.com/gyq180), tried on a Viper Ultimate.
+- **CPU and NVIDIA GPU temperatures** (off by default: right-click → *Widget* → *Temperature*), in °C or °F, by [ri-v-al](https://github.com/ri-v-al) (#991).
+- **Bangla (বাংলা)**, by [riyazalsodie](https://github.com/riyazalsodie) (#949): 22 languages now.
+- **Disconnected devices are marked in the dashboard**, by [denwir](https://github.com/denwir) (#960).
+- **More devices**, most of them not tried on hardware here. The full list with ids is in the README.
+  - **Mice:** Orbital Pathfinder V1 ([fadeinflames](https://github.com/fadeinflames), #944), ATK 1K / 8K dongles `373B:10F0` / `10F1`, 163 more ATK / VXE mice ATK's web driver reads (listed once they answer), ATK A9 Pro Max 2.0 NK and VXE R1 SE+ (Nearlink), MCHOSE V7 Pro, Sprime PM1, ASUS ROG Harpe II Ace and the newer ROG mice on their cables, Ninjutso and NANOS ids.
+  - **Keyboards:** ATK A98 Pro ([#581](../../issues/581)), VGN V98Pro V4 (#939) and the other ATK / VGN keyboards ATK's web driver reads, MCHOSE G98 Pro on a SinoWealth receiver ([sanfreewhe](https://github.com/sanfreewhe), #977), NuPhy WH80 and Kick75 IO, ROG Falchion and Falchion RX, SONiX receivers that only answer the device-info read, the CHERRY MX 3.0S "Pokemon" dongle.
+  - **Headsets and audio:** HyperX Cloud Flight 2, Razer Kraken V4, Logitech G325 LIGHTSPEED, MAONO DGM20W ([youSayHello1](https://github.com/youSayHello1), #592).
+  - **Controllers:** GameSir Cyclone 2 (#952), more G7 Pro editions, NovaPro, Tarantula Pro and the Sapjoy pads, 8BitDo Ultimate 2C on its dongle (experimental).
+
+### Fixed
+
+- **Ring style:** a custom icon no longer sits on a square in the device's colour (#967).
+- **`--listen`** writes its report also when a device never answers one of its requests, instead of nothing (#146).
+- **AULA and MCHOSE keyboards** can go to sleep: while nobody has used the PC for 30 s they are no longer asked, and show their last level dimmed (#954).
+- **HECATE G5 Max:** a receiver that stays silent after a restart is woken once per plug-in, as HECATE's own software does (from [byAmios](https://github.com/byAmios), #929).
+- **Windows 10:** the widget sits left of "News and interests" instead of over it (#962; not tried on Windows 10 here).
+- **HyperX Cloud Stinger Core:** the last level is kept when the dongle hands back an old reply (#922).
+- **VXE MAD R:** while charging, the level last read on battery is shown ([stefan1575](https://github.com/stefan1575), #942).
+- **NuPhy keyboards and the VXE X87** show as keyboards over Bluetooth ([3n0tik](https://github.com/3n0tik), #969, #980).
+- From [denwir](https://github.com/denwir) (#958): a phone can show its Phone Link level, *Delete device* removes the row only once it happened, *Ignore devices* applies to the quick read, joining devices keeps the earbuds layout and one history point per moment, and two identical MCHOSE G87 V3 receivers are listed separately.
+
+## New in v2.2
+
+### Added
+
+- **Many more devices**, most of them not tried on hardware here. The full list with ids is in the README.
+  - **Mice:** AJAZZ AJ139P V3 MAX, ATK A9 Air+ (#940) and A9 PLUS 2.0 NK, HATOR Pulsar 3 PRO ([LysniakAndrii](https://github.com/LysniakAndrii), #914) and Quasar 3WL, DAREU CM610 MAX and AE6 V2, Ardor Gaming Prime, Ironcat One Pro, Glorious Model O PRO Wireless, Red Square Airox SE ([ri-v-al](https://github.com/ri-v-al), #915), Genesis Zircon 660 / 660 Pro / 500 G2, MCHOSE AX5 Pro Max, Ninjutso Sora V3, SteelSeries Prime Mini Wireless, iRocks M31R, Keychron TurboLink 8K and G6 HE 8K, Rapoo `24AE:1214`, LAMZU on the 8K Dongle V2, Fantech-style `32C2:0064`.
+  - **Keyboards:** AULA HERO 68 Air / 75 HE, MCHOSE G98 V2 / G98 Pro and Mix 87-III, HATOR Skyfall 65, CHERRY MX 8.3, Keychron K10 HE ANSI ([Demonica22](https://github.com/Demonica22), #916).
+  - **Headsets:** SteelSeries Arctis Nova 7 WoW, Razer Nari Essential, Turtle Beach Stealth Pro II, XIBERIA T7 / T10 / K03S / K06S, VXE V1 and Havit H2039BG (experimental).
+  - **Controllers:** 8BitDo Ultimate 3C+ over 2.4 GHz ([highemissions](https://github.com/highemissions), #911) and `2DC8:3106`, BEITONG KP20 / KP20D / KP70C.
+- **Headphones connected through BlueCaster**, by [4679](https://github.com/4679) (#932).
+- The hover card shows **how old a measurement is**, by [ri-v-al](https://github.com/ri-v-al) (#919).
+- **`batteryhub-json`** for scripts and other apps: every device once, as JSON, by [igoredm](https://github.com/igoredm) (#908). Built from source (`cargo build --release --bin batteryhub-json`); not part of the setup.
+
+### Fixed
+
+- **Logitech:** a late answer from a sleeping mouse could be taken for the next one and make the level jump.
+- A switched-off **Steam Controller** now counts as disconnected.
+- **HyperX Cloud Stinger Core:** a stale reply no longer shows as 5 % (#922).
+- **HyperX Cloud Stinger 2** and **Razer Barracuda X (2022)** are asked at most once a minute instead of every 10 seconds (the original C++ BatteryHub fixed headsets going mute or dropping the link this way).
+- **HECATE G5 Max:** more replies are accepted, and a silent cable no longer hides the receiver (from [byAmios](https://github.com/byAmios), #929).
+- **Xbox Wireless Headset:** read from the headset's own status message when Windows gives nothing (#721).
+- **Rapoo VT3 Max:** shown on battery too, not only while charging (#424).
+- **AKG N9:** answers split into parts are put together.
+- **AULA keyboards:** while on the cable, the level from before charging is shown instead of a frozen one.
+- **MCHOSE V9 Pro:** the charging and full states are recognised, and one unanswered query no longer removes it.
+- **Pulsar** mice on the PRO Dongle: valid replies are no longer rejected.
+- Pads that only act as a **DualShock 4** show `?` instead of a constant 5 %.
+- **Xbox 360-type pads** are listed beside Xbox controllers.
+- **Auto-hidden taskbars** on other monitors: widgets are no longer moved or recreated while the taskbar is hidden (#901, please confirm).
+- The mouse behind AJAZZ receivers keeps its level while it sleeps (#915); translated labels fit in *Device information* ([ri-v-al](https://github.com/ri-v-al), #920).
+- `--listen`: its OK window opens on top instead of behind PowerShell.
+
+### Changed
+
+- **Under 1 MB in Task Manager:** memory over 0.7 MB is handed back to Windows at once, also at start. On one PC the whole widget takes under half a second of processor time a minute, a third of the original's.
+- **Show CPU, GPU and RAM:** the graphics load comes from Windows itself, as in Task Manager; NVIDIA's library (about 20 MB at start) is no longer loaded.
+- The *Help* menu's release list and the automatic update check run in short-lived processes of their own.
+- **Less processor with Show CPU, GPU and RAM**, most of all at start: the graphics card is asked only what is needed, and the CPU temperature, which never showed a value, is no longer read.
+- **Bluetooth** headphones and earbuds read by BatteryHub itself (Sony, Anker Soundcore, Galaxy Buds, Nothing / CMF, Moto Buds) are asked every 5 minutes instead of every minute, so level and charging can lag by that much.
+- A **Barracuda X (2022)** that does not answer is asked less and less often: after switching it on, it can take up to 5 minutes to show.
+
+## New in v2.1.1
+
+### Fixed
+
+- The right-click menu came up **empty** when opened from a notification-area icon (a v2.1 bug).
+- **DualSense / DualShock 4 over Bluetooth:** BatteryHub no longer switches the controller to full reports by itself, which stopped input in some games (#906).
+- **Auto-hidden taskbar:** the widget leaves the screen's edge free, so the taskbar can come up there (#905). On other monitors the widgets now move with the taskbar (#901, the idea of [ncbachh](https://github.com/ncbachh)'s #902).
+- Fantech Raigor III no longer shows a false 64%; it shows `?`, as its receiver gives no level (#904).
+- AULA F87 Pro V2 on `0C45:FEFE`: the keyboard's whole device-info request is sent. Not tried on hardware here.
+- Separating joined connections brings back the settings and battery history from before the join, for joins made from this version on (#818).
+
+### Added
+
+- Rapoo VT9 PRO: charging and full state, by [zhixia11](https://github.com/zhixia11) (#897).
+- Keychron M6 and similar mice on the Link-KM receiver `3434:D026`. Not tried on hardware here.
+- *Settings* → **PlayStation battery over Bluetooth** (off by default): shows the level again, but some games then ignore the controller until it is turned off and on.
+- A warning before joining devices of different kinds (#818).
+
+### Changed
+
+- PlayStation controllers over Bluetooth show `?` unless that option is on, or Steam or a game has already switched them to full reports. USB works as before.
+
+## New in v2.1
+
+### Added
+
+- **Many more devices**, most of them not tried on hardware yet; many of these reads come from the original C++ BatteryHub. The full list with ids is in the README.
+  - **Mice:** Pulsar, MCHOSE A5 Pro / Pro Max, Rapoo VT family and VT3 V2, LAMZU, Glorious Model O / D, Ninjutso Ten / Ten Air, VGN, VXE MAD R, ATK, ZOWIE EC-CW, Cooler Master, MSI, Finalmouse, Delux, CHERRY XTRFY, Corsair, MpandaMouse 4K, HyperX Pulsefire and more.
+  - **Keyboards:** Semico tri-mode, many more SONiX receivers, ASUS ROG Azoth, MCHOSE K87 V3 / G87 V3 / G75 PRO V2, Cyberlynx RX75 Pro, VGN, Dark Project, ENDORFY, CHERRY, AJAZZ.
+  - **Headsets:** HyperX (including Cloud Alpha 2 Wireless), Razer (including BlackShark V3 Pro and V2 HyperSpeed), Sony INZONE, ASTRO, Turtle Beach, JBL Quantum, ASUS ROG, Xbox Wireless Headset, Poly, MOONDROP, AULA Kunlun X5 and more.
+  - **Bluetooth:** Sony, Anker Soundcore, Samsung Galaxy Buds, Nothing / CMF, Marshall, JBL Flip 7, GameSir Cyclone Pro, BigBigWon Armor X Pro.
+  - **Controllers and more:** 8BitDo in D-input / Bluetooth mode, Flydigi Apex 5, BEITONG, Switch Pro style pads, MAONO microphone.
+- **Phone battery from Microsoft Phone Link** (Windows in English, Japanese or Simplified Chinese), by [whytomato](https://github.com/whytomato) (#864).
+- **Earbuds battery layout** (device menu): left and right apart, with battery bars, in two lines, or one percentage (#881).
+- **Colour by level** (*Widget* → *Colour by level*): green, yellow or red, by [Galako](https://github.com/Galako) (#867).
+- **Grey hover card** option (#850).
+- Up to **8 slots inside the notification area**, by [whytomato](https://github.com/whytomato) (#862).
+- The **setup** and the remaining menu and update texts are translated into all 22 languages.
+
+### Faster and lighter
+
+- Fixed: with *Show CPU, GPU and RAM* on and little room on the taskbar, the widget could switch between rings and its own style without end and use a whole processor core.
+- The taskbar is checked far less after windows open and close, and animations are much cheaper to draw.
+- Memory is handed back every few seconds: Task Manager usually shows around 1–1.5 MB.
+
+### Fixed
+
+- The widget sits **left of the Windows weather button** and other programs' widgets instead of hiding (#857, #476, [Galako](https://github.com/Galako) #866); *Next to the icons* no longer takes the weather button for the last icon (#889).
+- Notification-area icons replace the widget only after about 15 s without room (#609).
+- The CPU / GPU / RAM widget on the main taskbar is part of the taskbar like the devices' widget, so it hides and returns with it.
+- Connections can be joined again after being separated (#818).
+- Two identical Niceboy / AJAZZ receivers are tracked separately (#871).
+- Battery history after the clock was set back, expiry of old devices, and saves that could overwrite a newer one (#870, #874).
+- Logitech G435 audio checks and quick reads (#870, #875, #876).
+- Safer update downloads and setup start (#872, #877–#880, [denwir](https://github.com/denwir)).
+- ASUS ROG / TUF mice: a bug that rejected every reply is fixed (#370, please confirm).
+- ARDOR GAMING Fury V2 no longer shows 100% as 10%; Sony WH-1000XM5 query (#868); Baseus earbuds are read while another app holds the connection; AirPods are no longer asked like Moto Buds.
+- Corsair and HyperX Cloud III fixes, faster MCHOSE charging detection, and controllers' false 100% readings are ignored (from [artxamer](https://github.com/artxamer)'s #869).
 
 ## New in v2.0
 

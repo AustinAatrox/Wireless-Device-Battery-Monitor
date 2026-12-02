@@ -60,7 +60,8 @@ const WAIT_MS: u64 = 5500;
 pub fn decode(r: &[u8]) -> Option<(i32, u8)> {
     // ARDOR GAMING Fury V2: `03 00 40 T3 NN`, T = quarter tier 1 / 3 / 7 / F, NN not the level
     // (captures in github.com/fuyue521/Wireless-Device-Battery-Monitor-CN, docs/ardor_fury_v2.md).
-    if let &[0x03, FURY_MODEL, 0x40, tier @ (0x13 | 0x33 | 0x73 | 0xF3), _, ..] = r {
+    // Another unit sends F7 at 100 % (Discord report, 03 00 40 F7 0A), so the low half may be 7.
+    if let &[0x03, FURY_MODEL, 0x40, tier @ (0x13 | 0x33 | 0x73 | 0xF3 | 0x17 | 0x37 | 0x77 | 0xF7), _, ..] = r {
         let percent = match tier >> 4 {
             0x1 => 25,
             0x3 => 50,
@@ -83,6 +84,12 @@ pub fn model_name(pid: u16, model: u8) -> &'static str {
         (RECEIVER_8K, 0x74) => "Inphic IN10 MAX",
         (RECEIVER_8K, _) => "Wireless mouse",
         (_, 0x55) => "Attack Shark X11",
+        // BatteryTray's Xenta table, as the original C++ BatteryHub 1.1.3 lists them.
+        (_, 0x07) => "Attack Shark X11 SE",
+        (_, 0xBE) => "Attack Shark X11 Pro",
+        (_, 0x02) => "Attack Shark X8 SE",
+        (_, 0x06) => "Attack Shark X8 Plus",
+        (_, 0x08) => "Attack Shark X8 Pro",
         (_, 0x4E) => "Attack Shark X3 Max",
         (_, 0xE5) => "Attack Shark V3 Pro",
         (_, 0x24) => "Attack Shark V6",
@@ -219,6 +226,7 @@ mod tests {
         assert_eq!(decode(&[0x03, 0x00, 0x40, 0x73, 0x08]), Some((75, ON_BATTERY)));
         assert_eq!(decode(&[0x03, 0x00, 0x40, 0x13, 0x01]).map(|f| f.0), Some(25));
         assert_eq!(decode(&[0x03, 0x00, 0x40, 0xF3, 0x0A]).map(|f| f.0), Some(100));
+        assert_eq!(decode(&[0x03, 0x00, 0x40, 0xF7, 0x0A]), Some((100, ON_BATTERY)));
         // Another model, or an ordinary charging frame, is read as before.
         assert_eq!(decode(&[0x03, 0x55, 0x40, 0x33, 0x07]), Some((7, 0x33)));
         assert_eq!(decode(&[0x03, 0x00, 0x40, 0x03, 0x32]), Some((50, CHARGING)));

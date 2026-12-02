@@ -23,8 +23,8 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
-use crate::i18n::{n_, tr, trf};
-use crate::report::{self, Candidate, Request, TYPES};
+use crate::i18n::{tr, trf};
+use crate::report::{self, Candidate, Request, TYPE_LABELS, TYPES};
 
 const CLASS: PCWSTR = w!("BatteryHubRequest");
 const WM_CANDIDATES: u32 = WM_APP + 20;
@@ -60,9 +60,6 @@ const CF_UNICODETEXT: u32 = 13;
 const MODEL_MAX: usize = 80;
 const NOTES_MAX: usize = 500;
 const NAME_MAX: usize = 40;
-
-/// How `TYPES` are shown in the list; the request itself keeps the English words.
-const TYPE_LABELS: [&str; TYPES.len()] = [n_("Mouse"), n_("Keyboard"), n_("Headset"), n_("Controller"), n_("Other")];
 
 // Dark theme colours (Windows 11 dark dialogs).
 const DARK_BG: u32 = 0x00202020;
@@ -417,6 +414,7 @@ extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         match msg {
             WM_CREATE => {
+                crate::window_results::open(h);
                 let dpi = GetDpiForWindow(h);
                 STATE.with(|s| {
                     let mut s = s.borrow_mut();
@@ -426,18 +424,13 @@ extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 });
                 create_controls();
                 apply_theme(h);
-                let hv = h.0 as usize;
-                std::thread::spawn(move || {
-                    let ptr = Box::into_raw(Box::new(report::scan()));
-                    if PostMessageW(Some(HWND(hv as *mut c_void)), WM_CANDIDATES, WPARAM(0), LPARAM(ptr as isize)).is_err() {
-                        drop(Box::from_raw(ptr));
-                    }
-                });
+                crate::window_results::spawn(h, WM_CANDIDATES, report::scan);
                 LRESULT(0)
             }
             WM_CANDIDATES => {
-                let list = Box::from_raw(lp.0 as *mut Vec<Candidate>);
-                fill_devices(*list);
+                if let Some(list) = crate::window_results::take(h, msg, wp) {
+                    fill_devices(list);
+                }
                 LRESULT(0)
             }
             WM_SETTINGCHANGE => {
@@ -508,6 +501,7 @@ extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 LRESULT(1)
             }
             WM_DESTROY => {
+                crate::window_results::close(h);
                 let old = STATE.with(|s| std::mem::take(&mut *s.borrow_mut()));
                 for o in [HGDIOBJ(old.font.0), HGDIOBJ(old.bg.0), HGDIOBJ(old.ctl.0)] {
                     if !o.is_invalid() {

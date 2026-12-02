@@ -87,7 +87,7 @@ pub fn parse(r: &[u8], seq: u16) -> Option<Option<(i32, bool)>> {
 struct State {
     seq: u16,
     next_ask: Option<Instant>,
-    last: Option<(i32, bool)>,
+    last: Option<((i32, bool), u64)>,
     answered_once: bool,
 }
 
@@ -108,7 +108,70 @@ fn read(c: &HidColl, seq: u16, vgn: bool) -> Option<(i32, bool)> {
     None
 }
 
+/// ENDORFY Celeris 1800 on its 2.4 GHz receiver (#445): the same request on its own ids, as the
+/// original C++ BatteryHub reads it (GPL-3.0, src/drivers/endorfy.cpp). Not confirmed here.
+const CELERIS: (u16, u16) = (0x3738, 0x00BB);
+
+/// Other receivers on the same read, each with the request byte its software sends: AJAZZ AK992 and
+/// the Redragon M999's Evision receiver, as the original C++ BatteryHub reads them (GPL-3.0,
+/// src/drivers/ajazz_ak992.cpp and redragon_evision.cpp). Not confirmed here.
+const OTHERS: [(u16, u16, &str, DeviceKind, u8); 2] =
+    [(0x320F, 0x50C3, "AJAZZ AK992", DeviceKind::Keyboard, 0x00), (0x320F, 0x226F, "Redragon wireless mouse", DeviceKind::Mouse, 0x02)];
+
+fn poll_others(ctx: &mut PollContext) {
+    static SEQ: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(1);
+    for (vid, pid, name, kind, variant) in OTHERS {
+        if ctx.is_claimed(vid, pid) {
+            continue;
+        }
+        let colls = ctx.find(vid, pid, |c| c.page() == 0xFF1C && c.usage() == 0x0092 && c.out_len() >= 10 && c.in_len() >= 10);
+        let found = colls.iter().find_map(|c| {
+            let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed).max(1);
+            let mut ask = request(seq, false);
+            ask[4] = variant;
+            HidDev::open(c)?.ask(&ask, 1000, |r| parse(r, seq)).flatten()
+        });
+        let Some((percent, charging)) = found else { continue };
+        let s = DeviceStatus {
+            key: format!("evision:{vid:04x}:{pid:04x}"),
+            name: name.into(),
+            kind,
+            via: "2.4 GHz receiver".into(),
+            hw: Some((vid, pid)),
+            grace_sec: 1800,
+            percent,
+            charging,
+            ..Default::default()
+        };
+        ctx.add(s, vid, pid);
+    }
+}
+
+fn poll_celeris(ctx: &mut PollContext) {
+    static SEQ: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(1);
+    let (vid, pid) = CELERIS;
+    if ctx.is_claimed(vid, pid) {
+        return;
+    }
+    let colls = ctx.find(vid, pid, |c| c.page() == 0xFF1C && c.usage() == 0x0092 && c.out_len() == 64 && c.in_len() == 64);
+    let Some((percent, charging)) = colls.iter().find_map(|c| read(c, SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed).max(1), false)) else { return };
+    let s = DeviceStatus {
+        key: "endorfy:celeris-1800".into(),
+        name: "ENDORFY Celeris 1800".into(),
+        kind: DeviceKind::Keyboard,
+        via: "2.4 GHz receiver".into(),
+        hw: Some(CELERIS),
+        grace_sec: 1800,
+        percent,
+        charging,
+        ..Default::default()
+    };
+    ctx.add(s, vid, pid);
+}
+
 pub fn poll(ctx: &mut PollContext) {
+    poll_celeris(ctx);
+    poll_others(ctx);
     for pid in [CABLE, RECEIVER] {
         // The cable wins when both are connected.
         if ctx.is_claimed(VID, pid) {
@@ -128,7 +191,7 @@ pub fn poll(ctx: &mut PollContext) {
             if got.is_some() {
                 st.answered_once = true;
             }
-            st.last = got;
+            st.last = got.map(|reading| (reading, crate::history::now_secs()));
         }
         let (reading, answered_once) = (st.last, st.answered_once);
         drop(st);
@@ -142,9 +205,10 @@ pub fn poll(ctx: &mut PollContext) {
             ..Default::default()
         };
         match reading {
-            Some((level, charging)) => {
+            Some(((level, charging), measured_at)) => {
                 s.percent = level;
                 s.charging = charging;
+                s.measured_at = Some(measured_at);
             }
             // Never answered: receiver present, keyboard off. Answered before: asleep, the app keeps
             // the last level.

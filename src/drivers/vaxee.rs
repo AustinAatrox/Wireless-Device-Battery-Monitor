@@ -17,7 +17,9 @@ use crate::util::{hex4, sleep_ms};
 
 const VID: u16 = 0x3057;
 /// The receiver ids of the Control Center's list (wired ids are left out).
-const RECEIVERS: [u16; 5] = [0x0005, 0x1001, 0x1002, 0x2001, 0x2002];
+/// 1011 is the ZYGEN NP-01S V2 on its cable (the original C++ BatteryHub, src/drivers/vaxee.cpp).
+const RECEIVERS: [u16; 6] = [0x0005, 0x1001, 0x1002, 0x2001, 0x2002, CABLE];
+const CABLE: u16 = 0x1011;
 const REPORT: u8 = 0x0E;
 const CMD_BATTERY: u8 = 0x0B;
 const CMD_CHARGING: u8 = 0x10;
@@ -62,7 +64,7 @@ pub fn poll(ctx: &mut PollContext) {
             key: format!("vaxee:{}", hex4(pid)),
             name: if product.is_empty() || product == "?" { "VAXEE mouse".into() } else { product },
             kind: DeviceKind::Mouse,
-            via: "2.4 GHz receiver".into(),
+            via: if pid == CABLE { "USB cable" } else { "2.4 GHz receiver" }.into(),
             hw: Some((VID, pid)),
             grace_sec: 1800,
             ..Default::default()

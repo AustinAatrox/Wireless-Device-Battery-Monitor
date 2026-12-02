@@ -1,32 +1,39 @@
-//! The system sensors of the CPU / GPU / RAM widget: their load, the memory in use, and the CPU's
-//! temperature where Windows reports one.
+//! The system sensors of the CPU / GPU / RAM widget: load, memory in use and temperatures.
 //!
 //! Everything is read without a kernel driver and without new dependencies:
 //!  * CPU load: `GetSystemTimes` between two reads (kernel time includes idle);
 //!  * RAM: `GlobalMemoryStatusEx` (percentage, total and available bytes);
-//!  * GPU load: NVML (the NVIDIA driver's own library, loaded from System32 and used only when it
-//!    is there), else the GPU Engine performance counters;
-//!  * CPU temperature: the Thermal Zone Information counters - many machines (mostly laptops)
-//!    report one, desktop boards often do not, and then the temperature is simply not shown.
+//!  * GPU load: the engines' running times from the graphics kernel (D3DKMTQueryStatistics), the
+//!    figures Task Manager shows, for any maker's card.
+//!  * GPU temperature: NVML, from the NVIDIA driver.
 //!
 //! A background thread reads the sensors every INTERVAL_MS and posts them to the taskbar window,
 //! which draws them in a widget of their own: they are never battery devices.
 #![cfg(windows)]
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::ffi::{CString, c_char, c_void};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
-use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{FILETIME, HWND, LPARAM, WPARAM};
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
-use windows::Win32::System::Performance::{
-    PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhOpenQueryW, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA,
+use windows::Wdk::Graphics::Direct3D::{
+    D3DKMT_ADAPTERADDRESS, D3DKMT_ADAPTERINFO, D3DKMT_CLOSEADAPTER, D3DKMT_ENUMADAPTERS2, D3DKMT_QUERYADAPTERINFO, D3DKMT_QUERYSTATISTICS,
+    D3DKMT_QUERYSTATISTICS_ADAPTER, D3DKMT_QUERYSTATISTICS_NODE, D3DKMT_QUERYSTATISTICS_QUERY_NODE, D3DKMTCloseAdapter, D3DKMTEnumAdapters2,
+    D3DKMTQueryAdapterInfo, D3DKMTQueryStatistics, KMTQAITYPE_ADAPTERADDRESS,
 };
+use windows::Win32::Devices::DeviceAndDriverInstallation::{CM_Get_DevNode_PropertyW, CR_SUCCESS, GUID_DEVCLASS_DISPLAY};
+use windows::Win32::Devices::Properties::{DEVPKEY_Device_Address, DEVPKEY_Device_BusNumber, DEVPKEY_Device_PowerData, DEVPROP_TYPE_BINARY, DEVPROPTYPE};
+use windows::Win32::Foundation::{FILETIME, HMODULE, HWND};
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+use windows::Win32::System::Power::{CM_POWER_DATA, PowerDeviceD0};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::GetSystemTimes;
-use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+use windows::core::{Owned, s, w};
 
 use crate::device::{DeviceKind, DeviceStatus};
+use crate::drivers::sdi::DevSet;
+use crate::i18n::{n_, tr};
+use crate::window_results::{self, WindowTarget};
 
 /// Keys of the sensors start with this: their settings are kept like a device's.
 // No NUL in it: the keys are saved as registry value names.
@@ -37,110 +44,136 @@ pub const INTERVAL_MS: u64 = 2000;
 pub const LOG_LEN: usize = (5 * 60 * 1000 / INTERVAL_MS) as usize;
 /// From this temperature (°C) on, the reading is drawn in the warning colour.
 pub const HOT_C: i32 = 80;
+pub const GPU_TEMPERATURE_LABEL: &str = n_("GPU temperature");
 
 /// The window the readings go to and the message they arrive as (set once at start-up).
-static TARGET_HWND: AtomicUsize = AtomicUsize::new(0);
-static TARGET_MSG: AtomicUsize = AtomicUsize::new(0);
-static ENABLED: AtomicBool = AtomicBool::new(false);
+static TARGET: Mutex<Option<(WindowTarget, u32)>> = Mutex::new(None);
+static ENABLED: Mutex<Sources> = Mutex::new(Sources { loads: false, gpu_temp: false });
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
-/// Remembers where the readings go. Call once, before `set_enabled(true)`.
+/// Remembers where the readings go. Call once at start-up.
 pub fn init(hwnd: HWND, msg: u32) {
-    TARGET_HWND.store(hwnd.0 as usize, Ordering::Relaxed);
-    TARGET_MSG.store(msg as usize, Ordering::Relaxed);
+    *TARGET.lock().unwrap() = window_results::target(hwnd).map(|target| (target, msg));
 }
 
 /// One reading of a sensor.
 pub struct Sensor {
-    /// Name, kind, load (percent) and the CPU's temperature.
+    /// Name, kind and current reading.
     pub status: DeviceStatus,
     /// RAM: bytes in use and in the machine.
     pub memory: Option<(u64, u64)>,
 }
 
-/// Starts or stops the sensor thread.
-pub fn set_enabled(on: bool) {
-    ENABLED.store(on, Ordering::SeqCst);
-    if on && !RUNNING.swap(true, Ordering::SeqCst) {
-        std::thread::spawn(read_loop);
+impl Sensor {
+    pub fn default_name(&self) -> String {
+        match (self.status.kind, self.status.temp) {
+            (DeviceKind::Gpu, Some(_)) => tr(GPU_TEMPERATURE_LABEL),
+            (kind, _) => kind.label_en().to_string(),
+        }
     }
 }
 
-fn read_loop() {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sources {
+    pub loads: bool,
+    pub gpu_temp: bool,
+}
+
+impl Sources {
+    pub fn any(self) -> bool {
+        self.loads || self.gpu_temp
+    }
+}
+
+fn enabled() -> Sources {
+    *ENABLED.lock().unwrap()
+}
+
+/// Selects the sources to read and starts the sensor thread when needed.
+pub fn set_enabled(sources: Sources) {
+    *ENABLED.lock().unwrap() = sources;
+    if sources.any()
+        && let Some((target, msg)) = *TARGET.lock().unwrap()
+        && !RUNNING.swap(true, Ordering::SeqCst)
+    {
+        std::thread::spawn(move || read_loop(target, msg));
+    }
+}
+
+fn read_loop(target: WindowTarget, msg: u32) {
     // (busy, total) 100 ns ticks of the last read, for the load between two reads.
     let mut cpu_prev: Option<(u64, u64)> = None;
-    let mut cpu_temp = Pdh::open(CPU_TEMP_COUNTER);
-    let mut nvml = Nvml::load();
-    let mut gpu_fallback = if nvml.is_none() { Pdh::primed(GPU_LOAD_COUNTER) } else { None };
-    // The load is counted between two reads: the first one now, so the first readings have all three.
-    cpu_load(&mut cpu_prev);
+    let mut gpu = Gpu::default();
+    let mut gpu_temp = GpuTemperature::default();
+    // The loads are counted between two reads. Prime them so the first result includes the loads.
+    if enabled().loads {
+        cpu_load(&mut cpu_prev);
+        gpu.sample(false);
+    }
     loop {
-        if !ENABLED.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(INTERVAL_MS));
+        let sources = enabled();
+        if !sources.any() {
             RUNNING.store(false, Ordering::SeqCst);
             // Turned on again while we were leaving: whoever claims RUNNING keeps going.
-            if ENABLED.load(Ordering::SeqCst) && !RUNNING.swap(true, Ordering::SeqCst) {
+            if enabled().any() && !RUNNING.swap(true, Ordering::SeqCst) {
                 continue;
             }
             return;
         }
-        std::thread::sleep(Duration::from_millis(INTERVAL_MS));
-
-        let mut items: Vec<Sensor> = Vec::with_capacity(3);
-        let plain = |status| Sensor { status, memory: None };
-
-        if let Some(percent) = cpu_load(&mut cpu_prev) {
-            let temp = cpu_temp.as_mut().and_then(|q| q.refresh().map(|t| t.clamp(-10, 110)));
-            items.push(plain(sensor("cpu", "CPU", DeviceKind::Cpu, percent, temp)));
+        let mut items = Vec::with_capacity(5);
+        if sources.gpu_temp {
+            gpu_temp.refresh_cards();
+        } else {
+            gpu_temp = GpuTemperature::default();
         }
-        if let Some((percent, used, total)) = memory_load() {
-            items.push(Sensor { status: sensor("ram", "RAM", DeviceKind::Memory, percent, None), memory: Some((used, total)) });
-        }
+        let track_gpu = sources.gpu_temp && gpu_temp.awake();
+        let (gpu_load, active) = if sources.loads || track_gpu {
+            gpu.sample(track_gpu)
+        } else {
+            gpu = Gpu::default();
+            (None, Vec::new())
+        };
 
-        let mut gpu: Option<DeviceStatus> = None;
-        if let Some(n) = nvml.as_mut() {
-            gpu = n.sample().map(|percent| sensor("gpu", "GPU", DeviceKind::Gpu, percent, None));
-        }
-        if gpu.is_none() {
-            if let Some(q) = gpu_fallback.as_mut() {
-                q.collect();
-                gpu = q.value(false).map(|percent| sensor("gpu", "GPU", DeviceKind::Gpu, percent, None));
+        if sources.loads {
+            if let Some(percent) = cpu_load(&mut cpu_prev) {
+                items.push(Sensor { status: sensor("cpu", DeviceKind::Cpu, percent), memory: None });
             }
-            // A rate counter, read on the next tick. Reopened every time, so instances of
-            // processes that started or stopped are picked up.
-            gpu_fallback = Pdh::primed(GPU_LOAD_COUNTER);
-        }
-        if let Some(g) = gpu {
-            items.push(plain(g));
+            if let Some((percent, used, total)) = memory_load() {
+                items.push(Sensor { status: sensor("ram", DeviceKind::Memory, percent), memory: Some((used, total)) });
+            }
+            if let Some(percent) = gpu_load {
+                items.push(Sensor { status: sensor("gpu", DeviceKind::Gpu, percent), memory: None });
+            }
+        } else {
+            cpu_prev = None;
         }
 
-        post(items);
+        if track_gpu {
+            items.extend(temperature_sensor(DeviceKind::Gpu, gpu_temp.sample(&active)));
+        }
+
+        target.post(msg, items);
     }
 }
 
-fn sensor(key: &str, name: &str, kind: DeviceKind, percent: i32, temp: Option<i32>) -> DeviceStatus {
-    DeviceStatus {
-        key: format!("{SYS_PREFIX}{key}"),
-        name: name.into(),
-        kind,
-        percent: percent.clamp(0, 100),
-        temp: temp.unwrap_or(-1),
-        connected: true,
-        ..Default::default()
+fn sensor(key: &str, kind: DeviceKind, percent: i32) -> DeviceStatus {
+    DeviceStatus { key: format!("{SYS_PREFIX}{key}"), name: kind.label_en().into(), kind, percent, connected: true, ..Default::default() }
+}
+
+/// The separate history key of each temperature source, including when the taskbar combines it with load.
+pub fn temperature_key(kind: DeviceKind) -> Option<&'static str> {
+    match kind {
+        DeviceKind::Gpu => Some("sys:gpu-temp"),
+        _ => None,
     }
 }
 
-/// Hands the readings to the taskbar window (the same way the device poll does, see ui.rs).
-fn post(devices: Vec<Sensor>) {
-    let (hwnd, msg) = (TARGET_HWND.load(Ordering::Relaxed), TARGET_MSG.load(Ordering::Relaxed));
-    if hwnd == 0 {
-        return;
-    }
-    let ptr = Box::into_raw(Box::new(devices));
-    unsafe {
-        if PostMessageW(Some(HWND(hwnd as *mut _)), msg as u32, WPARAM(0), LPARAM(ptr as isize)).is_err() {
-            drop(Box::from_raw(ptr));
-        }
-    }
+fn temperature_sensor(kind: DeviceKind, celsius: Option<i32>) -> Option<Sensor> {
+    let status = DeviceStatus {
+        key: temperature_key(kind)?.into(), name: kind.label_en().into(), kind, temp: Some(celsius?), ..Default::default()
+    };
+    Some(Sensor { status, memory: None })
 }
 
 // ---- CPU and RAM -------------------------------------------------------------------------------
@@ -179,145 +212,230 @@ fn memory_load() -> Option<(i32, u64, u64)> {
     Some((ms.dwMemoryLoad.min(100) as i32, ms.ullTotalPhys.saturating_sub(ms.ullAvailPhys), ms.ullTotalPhys))
 }
 
-// ---- performance counters ----------------------------------------------------------------------
+// ---- graphics processors -----------------------------------------------------------------------
 
-const GPU_LOAD_COUNTER: PCWSTR = w!("\\GPU Engine(*)\\Utilization Percentage");
-const CPU_TEMP_COUNTER: PCWSTR = w!("\\Thermal Zone Information(*)\\Temperature");
+/// (adapter, engine, running time in 100 ns) of every engine of every graphics card.
+type EngineTimes = Vec<(u64, u32, i64)>;
+type PciAddress = (u32, u32, u32);
+type CardAddresses = Vec<(u64, PciAddress)>;
 
-/// One open performance counter query: a GPU Engine utilization or a thermal zone temperature.
-/// The formatted value is the average since the previous collect, so the query is collected on
-/// every tick and read one tick later.
-struct Pdh {
-    query: PDH_HQUERY,
-    counter: PDH_HCOUNTER,
+/// Every this many reads (30 s) the engines that never ran are asked again: each question can cost
+/// a graphics driver half a millisecond.
+// shortcut: an engine used for the first time shows up to 30 s late; ask more often if that is missed.
+const ASK_ALL_EVERY: u32 = 15;
+
+/// Load as Task Manager counts it: the busiest engine of any adapter. No vendor library: NVIDIA's
+/// nvml.dll alone took some 20 MB of memory.
+#[derive(Default)]
+struct Gpu {
+    last: Option<(Instant, EngineTimes)>,
+    reads: u32,
 }
 
-impl Pdh {
-    fn open(path: PCWSTR) -> Option<Self> {
-        unsafe {
-            let mut query = PDH_HQUERY(std::ptr::null_mut());
-            if PdhOpenQueryW(PCWSTR::null(), 0, &mut query) != 0 {
-                return None;
-            }
-            let mut counter = PDH_HCOUNTER(std::ptr::null_mut());
-            if PdhAddEnglishCounterW(query, path, 0, &mut counter) != 0 {
-                PdhCloseQuery(query);
-                return None;
-            }
-            Some(Self { query, counter })
-        }
-    }
-
-    /// Opened and collected once: ready to be read after the next collect.
-    fn primed(path: PCWSTR) -> Option<Self> {
-        let mut q = Self::open(path)?;
-        q.collect();
-        Some(q)
-    }
-
-    fn collect(&mut self) {
-        unsafe {
-            PdhCollectQueryData(self.query);
-        }
-    }
-
-    /// The counters' values since the previous collect. Several instances (every GPU engine,
-    /// every thermal zone) are combined: load adds up, temperatures take the highest.
-    fn value(&self, temperature: bool) -> Option<i32> {
-        let mut size = 0u32;
-        let mut count = 0u32;
-        let mut best: Option<f64> = None;
-        unsafe {
-            // The first call without a buffer only reports the needed size (PDH_MORE_DATA).
-            if PdhGetFormattedCounterArrayW(self.counter, PDH_FMT_DOUBLE, &mut size, &mut count, None) != PDH_MORE_DATA {
-                return None;
-            }
-            let mut buf = vec![0u8; size as usize];
-            if PdhGetFormattedCounterArrayW(self.counter, PDH_FMT_DOUBLE, &mut size, &mut count, Some(buf.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W)) != 0 {
-                return None;
-            }
-            let stride = size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>();
-            for i in 0..count as usize {
-                let item: PDH_FMT_COUNTERVALUE_ITEM_W = std::ptr::read_unaligned(buf.as_ptr().add(i * stride) as *const _);
-                let x = item.FmtValue.Anonymous.doubleValue;
-                if !x.is_finite() {
-                    continue;
+impl Gpu {
+    /// Load since the previous read, and adapters with work in the latest reporting interval.
+    fn sample(&mut self, track_activity: bool) -> (Option<i32>, Vec<PciAddress>) {
+        let all = self.reads.is_multiple_of(ASK_ALL_EVERY);
+        self.reads = self.reads.wrapping_add(1);
+        let before = self.last.as_ref().filter(|_| !all).map(|(_, times)| times);
+        let now = Instant::now();
+        let (times, cards) = engine_times(before);
+        let mut active = Vec::new();
+        let load = self.last.as_ref().and_then(|(at, before)| {
+            busiest(before, &times, now.duration_since(*at), |adapter| {
+                if track_activity
+                    && let Some((_, pci)) = cards.iter().find(|(id, _)| *id == adapter)
+                    && !active.contains(pci)
+                {
+                    active.push(*pci);
                 }
-                best = Some(match best {
-                    Some(b) if temperature => b.max(x),
-                    Some(b) => b + x,
-                    None => x,
-                });
+            })
+        });
+        self.last = Some((now, times));
+        (load, active)
+    }
+}
+
+/// The share of `elapsed` the busiest engine ran, in percent.
+fn busiest(before: &EngineTimes, after: &EngineTimes, elapsed: Duration, mut on_activity: impl FnMut(u64)) -> Option<i32> {
+    let ticks = elapsed.as_nanos() as f64 / 100.0;
+    after
+        .iter()
+        .filter_map(|&(adapter, engine, time)| {
+            let &(.., was) = before.iter().find(|&&(a, e, _)| (a, e) == (adapter, engine))?;
+            // Had never run at the last read: its time says nothing about this interval yet.
+            let ran = if was == 0 { 0 } else { (time - was).max(0) };
+            if ran > 0 {
+                on_activity(adapter);
+            }
+            (ticks > 0.0).then(|| ((ran as f64 / ticks * 100.0).round() as i32).min(100))
+        })
+        .max()
+}
+
+/// The running times now. An engine that had never run in `before` is not asked: it stays at 0.
+fn engine_times(before: Option<&EngineTimes>) -> (EngineTimes, CardAddresses) {
+    let mut out = Vec::new();
+    let mut cards = Vec::new();
+    let mut adapters = [D3DKMT_ADAPTERINFO::default(); 16];
+    let mut list = D3DKMT_ENUMADAPTERS2 { NumAdapters: adapters.len() as u32, pAdapters: adapters.as_mut_ptr() };
+    if unsafe { D3DKMTEnumAdapters2(&mut list) }.is_err() {
+        return (out, cards);
+    }
+    // One card can be listed several times (virtual displays): its engines are asked once.
+    for a in adapters.iter().take(list.NumAdapters as usize) {
+        let mut address = D3DKMT_ADAPTERADDRESS::default();
+        let mut ask = D3DKMT_QUERYADAPTERINFO {
+            hAdapter: a.hAdapter,
+            Type: KMTQAITYPE_ADAPTERADDRESS,
+            pPrivateDriverData: (&raw mut address).cast(),
+            PrivateDriverDataSize: size_of::<D3DKMT_ADAPTERADDRESS>() as u32,
+        };
+        let placed = unsafe { D3DKMTQueryAdapterInfo(&mut ask) }.is_ok();
+        // The handle the enumeration opened is closed at once: only the id is needed from here on.
+        let _ = unsafe { D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER { hAdapter: a.hAdapter }) };
+        let id = (a.AdapterLuid.HighPart as u64) << 32 | u64::from(a.AdapterLuid.LowPart);
+        if placed {
+            let card = (address.BusNumber, address.DeviceNumber, address.FunctionNumber);
+            if cards.iter().any(|(_, pci)| *pci == card) {
+                continue;
+            }
+            cards.push((id, card));
+        }
+        let mut q = D3DKMT_QUERYSTATISTICS { Type: D3DKMT_QUERYSTATISTICS_ADAPTER, AdapterLuid: a.AdapterLuid, ..Default::default() };
+        if unsafe { D3DKMTQueryStatistics(&raw mut q) }.is_err() {
+            continue;
+        }
+        let engines = unsafe { q.QueryResult.AdapterInformation.NodeCount };
+        for engine in 0..engines.min(64) {
+            if before.is_some_and(|b| b.contains(&(id, engine, 0))) {
+                out.push((id, engine, 0));
+                continue;
+            }
+            let mut q = D3DKMT_QUERYSTATISTICS { Type: D3DKMT_QUERYSTATISTICS_NODE, AdapterLuid: a.AdapterLuid, ..Default::default() };
+            q.Anonymous.QueryNode = D3DKMT_QUERYSTATISTICS_QUERY_NODE { NodeId: engine };
+            if unsafe { D3DKMTQueryStatistics(&raw mut q) }.is_ok() {
+                out.push((id, engine, unsafe { q.QueryResult.NodeInformation.GlobalInformation.RunningTime }));
             }
         }
-        let x = best?;
-        if temperature {
-            // Kelvin in tenths -> Celsius.
-            Some(((x / 10.0 - 273.15).round() as i32).clamp(-10, 110))
-        } else {
-            Some(x.round().clamp(0.0, 100.0) as i32)
+    }
+    (out, cards)
+}
+
+// ---- NVIDIA driver -----------------------------------------------------------------------------
+
+#[derive(Default)]
+struct GpuTemperature {
+    cards: Vec<(u32, PciAddress)>,
+    until_scan: u32,
+    nvml: Option<Option<NvmlTemperature>>,
+}
+
+impl GpuTemperature {
+    fn refresh_cards(&mut self) {
+        if self.until_scan == 0 {
+            self.cards = nvidia_cards().unwrap_or_default();
+            self.until_scan = ASK_ALL_EVERY;
+        }
+        self.until_scan -= 1;
+    }
+
+    fn awake(&self) -> bool {
+        !self.cards.is_empty() && self.cards.iter().all(|&(node, _)| nvidia_awake(node))
+    }
+
+    fn sample(&mut self, active: &[PciAddress]) -> Option<i32> {
+        let targets = nvidia_targets(&self.cards, active, nvidia_awake)?;
+        self.nvml.get_or_insert_with(NvmlTemperature::open).as_ref()?.sample(targets)
+    }
+}
+
+fn nvidia_cards() -> Option<Vec<(u32, PciAddress)>> {
+    let set = DevSet::present_class(&GUID_DEVCLASS_DISPLAY)?;
+    let (nodes, complete) = set.nodes_with_status();
+    if !complete {
+        return None;
+    }
+    const PREFIX: &str = r"PCI\VEN_10DE&";
+    nodes
+        .iter()
+        .filter(|n| n.instance_id.get(..PREFIX.len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case(PREFIX)))
+        .map(|n| {
+            let bus = n.u32(&DEVPKEY_Device_BusNumber)?;
+            let address = n.u32(&DEVPKEY_Device_Address)?;
+            Some((n.data.DevInst, (bus, address >> 16, address & 0xFFFF)))
+        })
+        .collect()
+}
+
+fn nvidia_awake(node: u32) -> bool {
+    // Windows keeps this PnP property. Asking for it does not open the graphics device.
+    let mut power = CM_POWER_DATA::default();
+    let mut size = size_of::<CM_POWER_DATA>() as u32;
+    let mut kind = DEVPROPTYPE::default();
+    let status = unsafe { CM_Get_DevNode_PropertyW(node, &DEVPKEY_Device_PowerData, &mut kind, Some((&raw mut power).cast()), &mut size, 0) };
+    status == CR_SUCCESS && kind == DEVPROP_TYPE_BINARY && size == size_of::<CM_POWER_DATA>() as u32 && power.PD_MostRecentPowerState == PowerDeviceD0
+}
+
+fn nvidia_targets<'a>(
+    cards: &'a [(u32, PciAddress)],
+    active: &'a [PciAddress],
+    awake: impl Fn(u32) -> bool,
+) -> Option<impl Iterator<Item = (u32, PciAddress)> + 'a> {
+    let targets = cards.iter().copied().filter(|(_, pci)| active.contains(pci));
+    // An SLI handle lookup can attach a second GPU. Skip the poll if any NVIDIA state is unknown or asleep.
+    if !targets.clone().any(|_| true) || !cards.iter().all(|&(node, _)| awake(node)) {
+        return None;
+    }
+    Some(targets)
+}
+
+struct NvmlTemperature {
+    _library: Owned<HMODULE>,
+    init: unsafe extern "C" fn() -> u32,
+    shutdown: unsafe extern "C" fn() -> u32,
+    handle: unsafe extern "C" fn(*const c_char, *mut *mut c_void) -> u32,
+    temperature: unsafe extern "C" fn(*mut c_void, u32, *mut u32) -> u32,
+}
+
+impl NvmlTemperature {
+    fn open() -> Option<Self> {
+        // Load only the NVIDIA driver's system library and release it when the reading is off.
+        unsafe {
+            let library = Owned::new(LoadLibraryExW(w!("nvml.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?);
+            let symbol = |name| GetProcAddress(*library, name);
+            let init = std::mem::transmute(symbol(s!("nvmlInit_v2"))?);
+            let shutdown = std::mem::transmute(symbol(s!("nvmlShutdown"))?);
+            let handle = std::mem::transmute(symbol(s!("nvmlDeviceGetHandleByPciBusId_v2"))?);
+            let temperature = std::mem::transmute(symbol(s!("nvmlDeviceGetTemperature"))?);
+            Some(Self { _library: library, init, shutdown, handle, temperature })
         }
     }
 
-    /// Collects and reads at once (the thermal zone temperature is instantaneous).
-    fn refresh(&mut self) -> Option<i32> {
-        self.collect();
-        self.value(true)
-    }
-}
-
-impl Drop for Pdh {
-    fn drop(&mut self) {
+    fn sample(&self, targets: impl Iterator<Item = (u32, PciAddress)>) -> Option<i32> {
+        const NVML_TEMPERATURE_GPU: u32 = 0;
         unsafe {
-            PdhCloseQuery(self.query);
-        }
-    }
-}
-
-// ---- NVIDIA (NVML) -----------------------------------------------------------------------------
-
-/// The few NVML functions that are needed, resolved from the driver's own nvml.dll. The library
-/// stays loaded for the process's lifetime (nothing calls FreeLibrary).
-struct Nvml {
-    device: *mut std::ffi::c_void,
-    utilization: unsafe extern "C" fn(*mut std::ffi::c_void, *mut NvmlUtilization) -> u32,
-}
-
-#[repr(C)]
-struct NvmlUtilization {
-    gpu: u32,
-    memory: u32,
-}
-
-
-impl Nvml {
-    fn load() -> Option<Self> {
-        // From System32 only (where the driver puts it): never a nvml.dll planted next to the app.
-        let lib = unsafe { LoadLibraryExW(w!("nvml.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }.ok()?.0 as isize;
-        unsafe {
-            let sym = |name: &[u8]| {
-                GetProcAddress(windows::Win32::Foundation::HMODULE(lib as *mut _), windows::core::PCSTR(name.as_ptr())).map(|f| f as *const std::ffi::c_void)
-            };
-            let init: unsafe extern "C" fn() -> u32 = std::mem::transmute(sym(b"nvmlInit_v2\0")?);
-            let handle: unsafe extern "C" fn(u32, *mut *mut std::ffi::c_void) -> u32 = std::mem::transmute(sym(b"nvmlDeviceGetHandleByIndex_v2\0")?);
-            let utilization: unsafe extern "C" fn(*mut std::ffi::c_void, *mut NvmlUtilization) -> u32 =
-                std::mem::transmute(sym(b"nvmlDeviceGetUtilizationRates\0")?);
-            if init() != 0 {
+            // v2 initializes lazily. The PCI lookup attaches only after the power and work checks.
+            if (self.init)() != 0 {
                 return None;
             }
-            let mut device = std::ptr::null_mut();
-            if handle(0, &mut device) != 0 || device.is_null() {
-                return None;
-            }
-            Some(Self { device, utilization })
-        }
-    }
-
-    /// Load in percent.
-    fn sample(&mut self) -> Option<i32> {
-        unsafe {
-            let mut u = NvmlUtilization { gpu: 0, memory: 0 };
-            ((self.utilization)(self.device, &mut u) == 0).then(|| u.gpu.min(100) as i32)
+            let result = targets
+                .filter_map(|(node, (bus, slot, function))| {
+                    if !nvidia_awake(node) {
+                        return None;
+                    }
+                    let pci = CString::new(format!("{bus:02x}:{slot:02x}.{function:x}")).ok()?;
+                    let mut device = std::ptr::null_mut();
+                    let mut celsius = 0;
+                    if (self.handle)(pci.as_ptr(), &mut device) != 0 || device.is_null() || (self.temperature)(device, NVML_TEMPERATURE_GPU, &mut celsius) != 0 {
+                        return None;
+                    }
+                    i32::try_from(celsius).ok()
+                })
+                .max();
+            // Release the GPU attachment before waiting for the next poll.
+            (self.shutdown)();
+            result
         }
     }
 }
@@ -326,9 +444,20 @@ impl Nvml {
 
 /// Whether the point (0..1, 0..1) is ink in the icon of `kind`: a processor with its pins, a
 /// graphics card with its fan, a memory stick with its chips.
-fn ink(kind: DeviceKind, x: f32, y: f32, line: f32) -> bool {
+fn ink(kind: DeviceKind, thermometer: bool, x: f32, y: f32, line: f32) -> bool {
     let inside = |x0: f32, y0: f32, x1: f32, y1: f32| x >= x0 && x < x1 && y >= y0 && y < y1;
     let frame = |x0: f32, y0: f32, x1: f32, y1: f32| inside(x0, y0, x1, y1) && !inside(x0 + line, y0 + line, x1 - line, y1 - line);
+    if thermometer {
+        // A thermometer: a tube with its mercury, a filled bulb and two scale marks. Every
+        // temperature wears it, so it is not taken for the load of the same part.
+        let d = ((x - 0.4).powi(2) + (y - 0.77).powi(2)).sqrt();
+        return d < 0.21
+            || frame(0.25, 0.04, 0.55, 0.62)
+            || inside(0.4 - line / 2.0, 0.34, 0.4 + line / 2.0, 0.62)
+            || inside(0.66, 0.14, 0.9, 0.14 + line)
+            || inside(0.66, 0.3, 0.82, 0.3 + line)
+            || inside(0.66, 0.46, 0.9, 0.46 + line);
+    }
     match kind {
         DeviceKind::Cpu => {
             let pin = [0.32, 0.5, 0.68].iter().any(|&p: &f32| {
@@ -350,7 +479,7 @@ fn ink(kind: DeviceKind, x: f32, y: f32, line: f32) -> bool {
 }
 
 /// The drawn icon of a sensor, `n` x `n` coverage values.
-pub fn icon(kind: DeviceKind, n: i32) -> Vec<u8> {
+pub fn icon(kind: DeviceKind, thermometer: bool, n: i32) -> Vec<u8> {
     const SUB: i32 = 4;
     let line = (1.25 / n as f32).max(0.075);
     let mut out = Vec::with_capacity((n * n) as usize);
@@ -360,7 +489,7 @@ pub fn icon(kind: DeviceKind, n: i32) -> Vec<u8> {
             for sy in 0..SUB {
                 for sx in 0..SUB {
                     let at = |p: i32, s: i32| (p as f32 + (s as f32 + 0.5) / SUB as f32) / n as f32;
-                    hit += ink(kind, at(px, sx), at(py, sy), line) as i32;
+                    hit += ink(kind, thermometer, at(px, sx), at(py, sy), line) as i32;
                 }
             }
             out.push((hit * 255 / (SUB * SUB)) as u8);
@@ -374,14 +503,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_temperature_has_a_thermometer_for_an_icon() {
+        let (plain, thermometer) = (icon(DeviceKind::Cpu, false, 24), icon(DeviceKind::Cpu, true, 24));
+        assert_ne!(plain, thermometer);
+        assert!(thermometer.iter().filter(|&&a| a > 127).count() > 40);
+    }
+
+    #[test]
+    fn busiest_engine() {
+        let second = Duration::from_secs(1); // 10 000 000 ticks
+        let before = vec![(1, 0, 1_000), (1, 1, 1), (2, 0, 500)];
+        let after = vec![(1, 0, 2_501_000), (1, 1, 7_000_001), (2, 0, 400), (3, 0, 9_000_000)];
+        let mut active = Vec::new();
+        assert_eq!(busiest(&before, &after, second, |id| active.push(id)), Some(70));
+        assert_eq!(active, [1, 1]); // the new adapter waits for a second read
+        assert_eq!(busiest(&before, &vec![(1, 1, 90_000_000)], second, |_| {}), Some(100));
+        assert_eq!(busiest(&Vec::new(), &after, second, |_| {}), None);
+        // Asked again after never having run: not everything since it began counts as this second.
+        assert_eq!(busiest(&vec![(1, 1, 0)], &after, second, |_| panic!("no recent work")), Some(0));
+    }
+
+    #[test]
+    fn nvidia_temperature_requires_recent_work_and_a_powered_device() {
+        let nvidia = (1, 0, 0);
+        let other = (0, 2, 0);
+        let cards = [(42, nvidia)];
+        assert!(nvidia_targets(&cards, &[], |_| panic!("no active work")).is_none());
+        assert!(nvidia_targets(&cards, &[other], |_| panic!("only another adapter is active")).is_none());
+        assert!(nvidia_targets(&cards, &[nvidia], |_| false).is_none());
+        let more_cards = [(42, nvidia), (43, (2, 0, 0))];
+        assert!(nvidia_targets(&more_cards, &[nvidia], |node| node == 42).is_none());
+        let work = [other, nvidia];
+        assert_eq!(nvidia_targets(&cards, &work, |node| node == 42).unwrap().collect::<Vec<_>>(), [(42, nvidia)]);
+    }
+
+    #[test]
     fn every_sensor_has_its_own_icon() {
-        let icons = [DeviceKind::Cpu, DeviceKind::Gpu, DeviceKind::Memory].map(|k| icon(k, 16));
+        let icons = [DeviceKind::Cpu, DeviceKind::Gpu, DeviceKind::Memory].map(|k| icon(k, false, 16));
         for i in &icons {
             assert_eq!(i.len(), 256);
             let inked = i.iter().filter(|&&a| a > 100).count();
             assert!((30..200).contains(&inked), "{inked}");
         }
         assert!(icons[0] != icons[1] && icons[1] != icons[2] && icons[0] != icons[2]);
+    }
+
+    #[test]
+    fn absent_temperature_does_not_create_a_sensor() {
+        assert!(temperature_sensor(DeviceKind::Gpu, None).is_none());
+        let gpu = temperature_sensor(DeviceKind::Gpu, Some(51)).unwrap();
+        assert_eq!(gpu.status.key, "sys:gpu-temp");
+        assert_eq!(gpu.status.level(), "51 °C");
     }
 
     #[test]

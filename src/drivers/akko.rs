@@ -1,4 +1,5 @@
-//! Akko 8K mouse receivers (38EE:000C V9 Dash Pro, 38EE:000F Dash V9 Ultra / "Akko 8K Receiver").
+//! Akko 8K mouse receivers (38EE:000C V9 Dash Pro; 38EE:000F "Akko 8K Receiver", shared by the Dash
+//! V9 Ultra and the Tan 8, #637).
 //!
 //! Protocol from TaskbarVitals (github.com/symNistaken/TaskbarVitals, GPL-3.0,
 //! src/drivers/akko.cpp, after B1Chat/BatteryWatch, MIT; checked on both receivers there), the same
@@ -18,7 +19,7 @@ const LEN: usize = 64;
 const REPLY_MS: u64 = 500;
 const REQUEST: [u8; 8] = [0x04, 0x72, 0x00, 0x1A, 0x03, 0x00, 0x00, 0x55];
 
-const MICE: [(u16, &str); 2] = [(0x000C, "Akko V9 Dash Pro"), (0x000F, "Akko Dash V9 Ultra")];
+const MICE: [(u16, &str); 2] = [(0x000C, "Akko V9 Dash Pro"), (0x000F, "Akko 8K mouse")];
 
 /// (level, charging) from a status reply (report id included). 0 is refused: the request read back
 /// has it.

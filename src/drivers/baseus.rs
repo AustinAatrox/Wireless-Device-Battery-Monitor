@@ -7,21 +7,25 @@
 //!   write BA 02   notify AA 02 LL .. RR ..   left / right level %
 //!   write BA 27   notify AA 27 CC ..         case level % (also pushed unasked)
 //!
-//! The buds' LE address differs from the classic one, so it is learned from their advertisement
-//! ("Eli 10i Fit"). Only looked for while Windows reports the buds as connected; only these two
-//! battery requests are written. Not tried on hardware here.
+//! The buds' LE address differs from the classic one, so it is taken from Windows' connected LE
+//! devices (another program may hold that link, and the buds then stop advertising: relexua) or
+//! learned from their advertisement ("Eli 10i Fit"). Only looked for while Windows reports the buds
+//! as connected; only these two battery requests are written. Not tried on hardware here.
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows::Devices::Bluetooth::Advertisement::{BluetoothLEAdvertisementReceivedEventArgs, BluetoothLEAdvertisementWatcher, BluetoothLEScanningMode};
+use windows::Devices::Bluetooth::{BluetoothConnectionStatus, BluetoothLEDevice};
+use windows::Devices::Enumeration::DeviceInformation;
 use windows::Foundation::TypedEventHandler;
 use windows::Win32::Devices::Properties::DEVPKEY_Device_FriendlyName;
 use windows::core::Ref;
 
 use super::moto_buds;
 use super::sdi::{DevSet, IS_CONNECTED};
+use crate::ble;
 use crate::device::{Buds, DeviceKind, DeviceStatus, PollContext};
 
 const NAME: &str = "eli 10i fit";
@@ -64,6 +68,9 @@ pub(super) fn key(addr: u64) -> String {
 
 /// Connected classic devices carrying the buds' name.
 fn connected() -> Vec<(u64, String)> {
+    if !super::bluetooth::any_connected() {
+        return Vec::new();
+    }
     let Some(set) = DevSet::present(Some("BTHENUM")) else { return Vec::new() };
     let mut out: Vec<(u64, String)> = Vec::new();
     for n in set.nodes() {
@@ -74,6 +81,19 @@ fn connected() -> Vec<(u64, String)> {
         }
     }
     out
+}
+
+/// The device's address in a Bluetooth LE device id: "BluetoothLE#BluetoothLE<adapter>-aa:bb:cc:dd:ee:ff".
+fn id_address(id: &str) -> Option<u64> {
+    let hex = id.rsplit('-').next()?.replace(':', "");
+    (hex.len() == 12).then(|| u64::from_str_radix(&hex, 16).ok())?
+}
+
+/// The buds among the LE devices Windows is connected to right now.
+fn find_connected_le() -> Option<u64> {
+    let selector = BluetoothLEDevice::GetDeviceSelectorFromConnectionStatus(BluetoothConnectionStatus::Connected).ok()?;
+    let list = ble::wait(DeviceInformation::FindAllAsyncAqsFilter(&selector).ok()?, 4000)?;
+    list.into_iter().find(|d| d.Name().is_ok_and(|n| n.to_string().to_lowercase().contains(NAME))).and_then(|d| id_address(&d.Id().ok()?.to_string()))
 }
 
 /// Listens for the buds' advertisement and gives the address it came from. Active scanning: the
@@ -135,7 +155,7 @@ pub fn poll(ctx: &mut PollContext) {
     for (addr, name) in connected() {
         let mut st = states().lock().ok().and_then(|m| m.get(&addr).copied()).unwrap_or_default();
         if st.failed.is_none_or(|t| t.elapsed().as_secs() >= RETRY_SECS) {
-            let le = st.le.or_else(find_le_address);
+            let le = st.le.or_else(find_connected_le).or_else(find_le_address);
             match le.and_then(read) {
                 Some(mut got) => {
                     // The case reports on its own time: keep its last level.
@@ -168,6 +188,7 @@ pub fn poll(ctx: &mut PollContext) {
             kind: DeviceKind::Earbuds,
             via: "Bluetooth".into(),
             percent,
+            measured_at: crate::device::measurement_time(at),
             charging,
             detail: format!("{}  {case}", buds.text()),
             buds: Some(buds),
@@ -180,6 +201,12 @@ pub fn poll(ctx: &mut PollContext) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn address_in_a_device_id() {
+        assert_eq!(id_address("BluetoothLE#BluetoothLE00:11:22:33:44:55-aa:bb:cc:dd:ee:ff"), Some(0xAABB_CCDD_EEFF));
+        assert_eq!(id_address("BluetoothLE#BluetoothLE00:11:22:33:44:55"), None);
+    }
 
     #[test]
     fn notifications() {

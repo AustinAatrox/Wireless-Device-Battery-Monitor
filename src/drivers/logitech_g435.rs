@@ -30,12 +30,13 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::device::{DeviceKind, DeviceStatus, PollContext};
-use crate::hid::{HidColl, HidDev};
+use crate::hid::{HidColl, HidDev, WriteStatus};
 use crate::util::Deadline;
 
 const VID: u16 = 0x046D;
 const PID_ADF: u16 = 0x0ADF;
 const PID_ACB: u16 = 0x0ACB;
+pub(crate) const ACB_PRODUCT: (u16, u16) = (VID, PID_ACB);
 const CAT_OTA: u8 = 0x06;
 const CAT_WIRELESS: u8 = 0x0E;
 const GET_MODE: u8 = 0xE0;
@@ -205,7 +206,7 @@ struct Last {
 
 static LAST: Mutex<Option<Last>> = Mutex::new(None);
 
-fn poll_adf(ctx: &mut PollContext) {
+pub(crate) fn poll_adf(ctx: &mut PollContext) {
     if ctx.is_claimed(VID, PID_ADF) {
         return;
     }
@@ -216,13 +217,14 @@ fn poll_adf(ctx: &mut PollContext) {
     }
     let cached = *LAST.lock().unwrap_or_else(|e| e.into_inner());
     let fresh = cached.filter(|l| l.at.elapsed() < if l.mv.is_some() { QUERY_EVERY } else { OFF_QUERY_EVERY });
-    let (mv, charge) = match fresh {
-        Some(l) => (l.mv, l.charge),
+    let last = match fresh {
+        Some(l) => l,
         None => {
             let Some(mv) = colls.iter().find_map(read_mv) else { return };
             let charge = charge_from_mv(cached.and_then(|l| l.mv), mv, cached.map(|l| l.charge).unwrap_or_default());
-            *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(Last { at: Instant::now(), mv, charge });
-            (mv, charge)
+            let last = Last { at: Instant::now(), mv, charge };
+            *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(last);
+            last
         }
     };
     let base = DeviceStatus {
@@ -234,12 +236,13 @@ fn poll_adf(ctx: &mut PollContext) {
         grace_sec: 60,
         ..Default::default()
     };
-    let s = match mv {
+    let s = match last.mv {
         Some(mv) => DeviceStatus {
             percent: percent(mv),
+            measured_at: crate::device::measurement_time(last.at),
             millivolts: mv,
-            charging: charge.charging,
-            full: charge.charging && percent(mv) >= 100,
+            charging: last.charge.charging,
+            full: last.charge.charging && percent(mv) >= 100,
             ..base
         },
         None => DeviceStatus { connected: false, ..base },
@@ -266,24 +269,30 @@ fn bridge_report(len: usize, body: &[u8]) -> Option<Vec<u8>> {
     Some(report)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BridgeResult {
+    NotSent,
+    Unconfirmed,
+    Confirmed,
+}
+
 /// One bridge message on report 6, then the 06 5A / 06 FE acknowledgement from the input pipe.
-fn bridge_msg(d: &HidDev, body: &[u8]) -> bool {
-    let Some(out) = bridge_report(d.coll().out_len() as usize, body) else { return false };
+fn bridge_msg(d: &HidDev, body: &[u8]) -> BridgeResult {
+    let Some(out) = bridge_report(d.coll().out_len() as usize, body) else { return BridgeResult::NotSent };
     d.flush();
-    if !d.write(&out) {
-        return false;
+    match d.write_status(&out, 500) {
+        WriteStatus::NotSent => return BridgeResult::NotSent,
+        WriteStatus::Unconfirmed => return BridgeResult::Unconfirmed,
+        WriteStatus::Complete => {}
     }
     let end = Deadline::in_ms(900);
     while !end.passed() {
-        if let Some(r) = d.read(end.left_ms())
-            && r.len() >= 2
-            && r[0] == 0x06
-            && (r[1] == 0x5A || r[1] == 0xFE)
-        {
-            return true;
+        let Some(r) = d.read(end.left_ms()) else { break };
+        if r.len() >= 2 && r[0] == 0x06 && (r[1] == 0x5A || r[1] == 0xFE) {
+            return BridgeResult::Confirmed;
         }
     }
-    false
+    BridgeResult::Unconfirmed
 }
 
 /// A "PA" command to the headset's radio chip, wrapped for the bridge.
@@ -291,7 +300,7 @@ fn bridge_pa(d: &HidDev, cmd: &[u8]) -> bool {
     let len = cmd.len() as u16;
     let mut body = vec![0x04, 0x03, len as u8, (len >> 8) as u8];
     body.extend_from_slice(cmd);
-    bridge_msg(d, &body)
+    bridge_msg(d, &body) == BridgeResult::Confirmed
 }
 
 /// The bridge parks replies in feature report 6; FF in byte 1 means "nothing yet".
@@ -394,23 +403,36 @@ fn acb_session(d: &HidDev) -> Option<Option<i32>> {
 /// the user their audio until replug.
 fn acb_read(c: &HidColl) -> Option<Option<i32>> {
     let d = HidDev::open(c)?;
-    if !bridge_msg(&d, &ENTER) {
-        dbg("enter: no ack");
-        return None;
-    }
-    let res = acb_session(&d);
-    if !bridge_msg(&d, &LEAVE) {
-        dbg("leave: no ack, retrying");
-        for _ in 0..2 {
-            crate::util::sleep_ms(150);
-            if let Some(d2) = HidDev::open(c)
-                && bridge_msg(&d2, &LEAVE)
-            {
-                break;
+    finish_bridge_session(
+        bridge_msg(&d, &ENTER),
+        || acb_session(&d),
+        |attempt| {
+            if attempt == 0 {
+                return bridge_msg(&d, &LEAVE) == BridgeResult::Confirmed;
             }
+            crate::util::sleep_ms(150);
+            HidDev::open(c).is_some_and(|d| bridge_msg(&d, &LEAVE) == BridgeResult::Confirmed)
+        },
+    )
+}
+
+fn finish_bridge_session(
+    entered: BridgeResult,
+    read: impl FnOnce() -> Option<Option<i32>>,
+    mut leave: impl FnMut(usize) -> bool,
+) -> Option<Option<i32>> {
+    let result = match entered {
+        BridgeResult::NotSent => return None,
+        BridgeResult::Unconfirmed => {
+            dbg("enter: no ack, restoring audio");
+            None
         }
+        BridgeResult::Confirmed => read(),
+    };
+    if !(0..3).any(&mut leave) {
+        dbg("leave: no ack after recovery attempts");
     }
-    res
+    result
 }
 
 // ---- the audio gate: never cut a stream that is actually flowing ---------------------------
@@ -426,6 +448,7 @@ fn audio_busy() -> bool {
 #[derive(Clone, Copy)]
 struct LastAcb {
     at: Instant,
+    measured_at: Option<u64>,
     /// Some(Some(mv)) = level, Some(None) = headset off, None = unknown (audio was flowing, or
     /// no answer) - the last known level keeps showing while audio flows.
     mv: Option<Option<i32>>,
@@ -434,7 +457,7 @@ struct LastAcb {
 
 static LAST_ACB: Mutex<Option<LastAcb>> = Mutex::new(None);
 
-fn poll_acb(ctx: &mut PollContext) {
+pub(crate) fn poll_acb(ctx: &mut PollContext) {
     if ctx.is_claimed(VID, PID_ACB) || crate::device::is_ignored(VID, PID_ACB) {
         return;
     }
@@ -455,12 +478,12 @@ fn poll_acb(ctx: &mut PollContext) {
                 None => ACB_RETRY,
             }
     });
-    let (mv, charge) = match fresh {
-        Some(l) => (l.mv, l.charge),
+    let last = match fresh {
+        Some(l) => l,
         None => {
-            let (mv, charge) = if audio_busy() {
+            let (mv, charge, measured_at) = if audio_busy() {
                 // No session while the dongle's audio is in use: keep the last level and state.
-                (cached.map(|l| l.mv).unwrap_or(None), cached.map(|l| l.charge).unwrap_or_default())
+                (cached.and_then(|l| l.mv), cached.map(|l| l.charge).unwrap_or_default(), cached.and_then(|l| l.measured_at))
             } else {
                 let mv = colls.iter().find_map(acb_read);
                 match mv {
@@ -469,10 +492,11 @@ fn poll_acb(ctx: &mut PollContext) {
                     None => dbg("read: no answer"),
                 }
                 let charge = charge_from_mv(cached.and_then(|l| l.mv).flatten(), mv.flatten(), cached.map(|l| l.charge).unwrap_or_default());
-                (mv, charge)
+                (mv, charge, mv.flatten().map(|_| crate::history::now_secs()))
             };
-            *guard = Some(LastAcb { at: Instant::now(), mv, charge });
-            (mv, charge)
+            let last = LastAcb { at: Instant::now(), mv, charge, measured_at };
+            *guard = Some(last);
+            last
         }
     };
     drop(guard);
@@ -485,12 +509,13 @@ fn poll_acb(ctx: &mut PollContext) {
         grace_sec: 60,
         ..Default::default()
     };
-    let s = match mv {
+    let s = match last.mv {
         Some(Some(mv)) => DeviceStatus {
             percent: percent(mv),
+            measured_at: last.measured_at,
             millivolts: mv,
-            charging: charge.charging,
-            full: charge.charging && percent(mv) >= 100,
+            charging: last.charge.charging,
+            full: last.charge.charging && percent(mv) >= 100,
             ..base
         },
         Some(None) => DeviceStatus { connected: false, ..base },
@@ -502,6 +527,33 @@ fn poll_acb(ctx: &mut PollContext) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unconfirmed_entry_always_tries_to_restore_audio_with_bounded_retries() {
+        let mut attempts = Vec::new();
+        let result = finish_bridge_session(
+            BridgeResult::Unconfirmed,
+            || panic!("cannot read without a confirmed entry"),
+            |attempt| {
+                attempts.push(attempt);
+                false
+            },
+        );
+        assert_eq!(result, None);
+        assert_eq!(attempts, [0, 1, 2]);
+    }
+
+    #[test]
+    fn cleanup_runs_after_a_confirmed_entry_but_not_if_entry_was_never_sent() {
+        assert_eq!(finish_bridge_session(BridgeResult::NotSent, || panic!("not entered"), |_| panic!("not entered")), None);
+        let mut attempts = Vec::new();
+        let result = finish_bridge_session(BridgeResult::Confirmed, || Some(Some(3900)), |attempt| {
+            attempts.push(attempt);
+            attempt == 1
+        });
+        assert_eq!(result, Some(Some(3900)));
+        assert_eq!(attempts, [0, 1]);
+    }
 
     #[test]
     fn bridge_report_checks_output_capacity() {
