@@ -728,7 +728,8 @@ BatteryHub is not made by one person alone. Thank you to everyone who helped!
 - **[@Rui0828](https://github.com/Rui0828)**: ASUS ROG Strix Go 2.4, checked against Armoury Crate (#1030).
 - **[@yoru727](https://github.com/yoru727)**: iKBC W200 / W210, measured on hardware (#1019).
 - **[@DCS-Vincent](https://github.com/DCS-Vincent)**: Rapoo V700DIY-75 (#1016).
-- **[@huantuoshen-prog](https://github.com/huantuoshen-prog)**: wired ATK A9 Ultimate (#1011).
+- **[@huantuoshen-prog](https://github.com/huantuoshen-prog)**: wired ATK A9 Ultimate (#1011), the low-battery sound (#1013), the battery bar, percentage switch and text size (#1012).
+- **[@MatiasOrlandini](https://github.com/MatiasOrlandini)**: Logitech G435 reconnection and the charging estimate (#997).
 - **[@enzorossi11](https://github.com/enzorossi11)**: Corsair Virtuoso RGB Wireless (#994).
 - **[@varmeto](https://github.com/varmeto)**: the sources for the Edifier HECATE G3M Pro read (#508).
 - **[@Galako](https://github.com/Galako)**: sitting left of the weather button (#866) and *Colour by level* (#867).
