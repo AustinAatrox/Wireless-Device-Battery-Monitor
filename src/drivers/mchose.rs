@@ -43,7 +43,8 @@ const MCHOSE_FIELDS: [u16; 2] = [VID, VID_REALTEK];
 /// MCHOSE A5 Ultra on Realtek's own vendor id, asked only when the product string names it (M HUB's
 /// V2 read 11 06; battery-hub, src/main/hid/drivers/mchose-mouse.js, and myfinder's capture).
 const A5_ULTRA: (u16, u16) = (0x0BDA, 0x4762);
-const A5_ULTRA_NAMES: [&str; 2] = ["a5 ultra", "mchose a5 ultra"];
+/// "g3 mouse 8k" is the G3 Ultra Dual 8K, read with the same frame by its owner (#985).
+const A5_ULTRA_NAMES: [&str; 3] = ["a5 ultra", "mchose a5 ultra", "g3 mouse 8k"];
 const A5_ULTRA_FIELDS: [u16; 2] = [0x0001, 0x0BDA];
 /// The AX5 Pro Max's receiver on the same shared id, by its product string (#918).
 const AX5_NAME: &str = "ax5 promax";
@@ -282,6 +283,6 @@ mod tests {
         assert_eq!(decode_ax5(&short(&[0; 11])), Some(Status::Asleep));
         assert_eq!(decode_ax5(&short(&[0, 0, 0, 0, 0, 0, 0, 0, 0x09, 101, 0])), None);
         assert_eq!(decode_ax5(&reply(&good)), None);
-        assert!(known_on_shared_id("ax5 promax") && known_on_shared_id("a5 ultra") && !known_on_shared_id("other"));
+        assert!(known_on_shared_id("ax5 promax") && known_on_shared_id("a5 ultra") && known_on_shared_id("g3 mouse 8k") && !known_on_shared_id("other"));
     }
 }

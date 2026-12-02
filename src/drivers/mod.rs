@@ -154,6 +154,7 @@ pub mod vgn_kc2;
 pub mod via_dongle;
 pub mod baseus;
 pub mod betop;
+pub mod bloody;
 pub mod gwolves;
 pub mod headsets_55;
 pub mod hecate;
