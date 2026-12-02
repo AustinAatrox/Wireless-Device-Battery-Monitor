@@ -78,6 +78,7 @@ pub mod hyperx_flight2;
 pub mod hyperx_haste;
 pub mod hyperx_legacy;
 pub mod hyperx_ngenuity;
+pub mod hyperx_tio;
 pub mod ikbc;
 pub mod incott;
 pub mod jabra;
