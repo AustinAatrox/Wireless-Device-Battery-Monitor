@@ -114,6 +114,7 @@ Only measured stretches count: time when BatteryHub was not running, the PC was 
 Open the languages folder = Buka folder bahasa
 Other monitor = Monitor lain
 Overview = Ringkasan
+Pause battery reads while a game is full screen = Jeda pembacaan baterai saat game layar penuh
 Percent gained per hour. Charging sessions: {count}. = Persen bertambah per jam. Sesi pengisian: {count}.
 Percent lost per hour of use on battery. Gaps in monitoring are left out. = Persen berkurang per jam pemakaian baterai. Jeda pemantauan tidak dihitung.
 Phone = Ponsel

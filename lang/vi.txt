@@ -114,6 +114,7 @@ Only measured stretches count: time when BatteryHub was not running, the PC was 
 Open the languages folder = Mở thư mục ngôn ngữ
 Other monitor = Màn hình khác
 Overview = Tổng quan
+Pause battery reads while a game is full screen = Tạm dừng đọc pin khi trò chơi đang toàn màn hình
 Percent gained per hour. Charging sessions: {count}. = Phần trăm tăng mỗi giờ. Số phiên sạc: {count}.
 Percent lost per hour of use on battery. Gaps in monitoring are left out. = Phần trăm mất mỗi giờ dùng pin. Các khoảng gián đoạn theo dõi bị loại bỏ.
 Phone = Điện thoại

@@ -114,6 +114,7 @@ Only measured stretches count: time when BatteryHub was not running, the PC was 
 Open the languages folder = 打开语言文件夹
 Other monitor = 其他显示器
 Overview = 概览
+Pause battery reads while a game is full screen = 游戏全屏时暂停读取电量
 Percent gained per hour. Charging sessions: {count}. = 每小时增加的百分比。充电次数：{count}。
 Percent lost per hour of use on battery. Gaps in monitoring are left out. = 使用电池时每小时损失的百分比。监控中断的时间不计入。
 Phone = 手机

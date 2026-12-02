@@ -114,6 +114,7 @@ Only measured stretches count: time when BatteryHub was not running, the PC was 
 Open the languages folder = Dil klasörünü aç
 Other monitor = Diğer monitör
 Overview = Genel bakış
+Pause battery reads while a game is full screen = Oyun tam ekrandayken pil okumayı duraklat
 Percent gained per hour. Charging sessions: {count}. = Saat başına kazanılan yüzde. Şarj oturumu: {count}.
 Percent lost per hour of use on battery. Gaps in monitoring are left out. = Pilde kullanımın saat başına kaybettirdiği yüzde. İzlemedeki boşluklar çıkarılır.
 Phone = Telefon

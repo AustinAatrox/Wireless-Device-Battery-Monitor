@@ -114,6 +114,7 @@ Only measured stretches count: time when BatteryHub was not running, the PC was 
 Open the languages folder = เปิดโฟลเดอร์ภาษา
 Other monitor = จอภาพอื่น
 Overview = ภาพรวม
+Pause battery reads while a game is full screen = หยุดอ่านแบตเตอรี่ชั่วคราวขณะเล่นเกมเต็มหน้าจอ
 Percent gained per hour. Charging sessions: {count}. = เปอร์เซ็นต์ที่เพิ่มต่อชั่วโมง จำนวนรอบการชาร์จ: {count}
 Percent lost per hour of use on battery. Gaps in monitoring are left out. = เปอร์เซ็นต์ที่ลดลงต่อชั่วโมงขณะใช้แบตเตอรี่ ช่วงที่ไม่ได้ติดตามจะไม่ถูกนับ
 Phone = โทรศัพท์

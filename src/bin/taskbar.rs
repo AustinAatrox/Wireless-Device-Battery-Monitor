@@ -380,6 +380,7 @@ const TEXT_SIZES: [(u32, &str); 5] = [
 const TEXT_SIZE_DEFAULT: u32 = 13;
 const ID_TEXT_SIZE_FIRST: usize = 230;
 const ID_TEXT_BOLD: usize = 236;
+const ID_PAUSE_IN_GAMES: usize = 250;
 
 /// Widget positions (registry WidgetLeft): next to the clock, at the left end, right after the
 /// taskbar icons, right before them (centred icons), or where it was put with the mouse.
@@ -684,6 +685,8 @@ struct App {
     bt_sig: u64,
     /// A device change arrived while a read was running: read again as soon as it finishes.
     pending_change: bool,
+    /// A read was left out while a game was full screen: read once when it no longer is.
+    poll_skipped: bool,
     /// Receivers / cables (vid, pid) whose device reported "off" in the last read.
     offline_hw: HashSet<(u16, u16)>,
     /// Light taskbar theme and the optional extra gap (TaskbarOffset), read once and again only
@@ -6588,6 +6591,20 @@ impl App {
         ui::poll_async(self.main, WM_POLL_DONE, rescan);
     }
 
+    /// True when the caller must not start a read now: a game is full screen (#1036), or it just
+    /// left and the one full read that makes up for the skipped ones starts here.
+    fn game_pause(&mut self) -> bool {
+        if paused_for_game() {
+            self.poll_skipped = true;
+            return true;
+        }
+        let skipped = std::mem::take(&mut self.poll_skipped);
+        if skipped {
+            self.start_poll();
+        }
+        skipped
+    }
+
     /// Hardware whose state can change without a Windows device notification.
     fn quick_hardware(&self) -> HashSet<(u16, u16)> {
         let mut ids = self.offline_hw.clone();
@@ -7886,6 +7903,38 @@ fn refresh_on_change() -> bool {
     }
 }
 
+/// No battery reads while a full-screen game is in focus: they make some games stutter (#1036).
+fn pause_in_games() -> bool {
+    batteryhub::util::reg_get_dword(SETTINGS_KEY, "PauseInGames").unwrap_or(1) != 0
+}
+
+fn paused_for_game() -> bool {
+    pause_in_games() && game_in_front()
+}
+
+/// The window in focus is full screen (exclusive or borderless): Windows says a full-screen program
+/// is running, and the foreground window covers its whole monitor (so not while another window
+/// has the focus, e.g. on a second monitor).
+fn game_in_front() -> bool {
+    use windows::Win32::UI::Shell::{QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
+    unsafe {
+        if !SHQueryUserNotificationState().is_ok_and(|s| s == QUNS_BUSY || s == QUNS_RUNNING_D3D_FULL_SCREEN) {
+            return false;
+        }
+        let front = GetForegroundWindow();
+        let mut window = RECT::default();
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        GetWindowRect(front, &mut window).is_ok()
+            && GetMonitorInfoW(MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST), &mut info).as_bool()
+            && covers(window, info.rcMonitor)
+    }
+}
+
+/// `window` reaches every edge of `screen`.
+fn covers(window: RECT, screen: RECT) -> bool {
+    window.left <= screen.left && window.top <= screen.top && window.right >= screen.right && window.bottom >= screen.bottom
+}
+
 /// Check for updates when BatteryHub starts (default off).
 fn auto_update() -> bool {
     batteryhub::util::reg_get_dword(SETTINGS_KEY, "AutoCheckUpdates").unwrap_or(0) != 0
@@ -8743,6 +8792,8 @@ unsafe fn show_menu(from: Option<HWND>) {
                 let on_change = if refresh_on_change() { MF_CHECKED } else { MF_UNCHECKED };
                 let _ = AppendMenuW(settings_menu, MF_STRING | on_change, ID_ON_CHANGE, &windows::core::HSTRING::from(tr("Refresh when a device connects or disconnects")));
                 icons.set(settings_menu, ID_ON_CHANGE as u32, false, ui::glyph::USB);
+                let _ = AppendMenuW(settings_menu, MF_STRING | check(pause_in_games()), ID_PAUSE_IN_GAMES, &windows::core::HSTRING::from(tr("Pause battery reads while a game is full screen")));
+                icons.set(settings_menu, ID_PAUSE_IN_GAMES as u32, false, ui::glyph::SILENT);
                 let _ = AppendMenuW(
                     settings_menu,
                     MF_STRING | check(ps_bluetooth()),
@@ -9202,6 +9253,7 @@ unsafe fn show_menu(from: Option<HWND>) {
                     save_dword("RefreshOnDeviceChange", on as u32);
                     ON_CHANGE.store(on as u8, std::sync::atomic::Ordering::Relaxed);
                 }
+                ID_PAUSE_IN_GAMES => save_dword("PauseInGames", !pause_in_games() as u32),
                 ID_PS_BLUETOOTH => {
                     save_dword(batteryhub::drivers::playstation::BT_FULL_VALUE, !ps_bluetooth() as u32);
                     with_app(|a| a.start_poll());
@@ -10340,13 +10392,23 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             }
             WM_TIMER => {
                 with_app(|a| match wp.0 {
-                    TIMER_POLL => a.start_poll(),
+                    TIMER_POLL => {
+                        if !a.game_pause() {
+                            a.start_poll();
+                        }
+                    }
                     TIMER_DEVCHANGE => {
                         let _ = KillTimer(Some(hwnd), TIMER_DEVCHANGE);
                         a.devchange = true;
-                        a.start_poll();
+                        if !a.game_pause() {
+                            a.start_poll();
+                        }
                     }
-                    TIMER_QUICK => a.start_quick(),
+                    TIMER_QUICK => {
+                        if !a.game_pause() {
+                            a.start_quick();
+                        }
+                    }
                     TIMER_VIBRATION => a.poll_for_vibration(),
                     TIMER_NOTIFY => {
                         a.end_notify();
@@ -10388,7 +10450,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                     TIMER_BTWATCH => {
                         // Bluetooth connect / disconnect does not add or remove device nodes, so
                         // Windows sends no device-change message for it: compare a signature.
-                        if refresh_on_change() {
+                        if refresh_on_change() && !paused_for_game() {
                             let sig = batteryhub::drivers::bluetooth::connection_signature();
                             if sig != a.bt_sig {
                                 a.bt_sig = sig;
@@ -10428,6 +10490,9 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             }
             WM_FOREGROUND => {
                 with_app(|a| {
+                    if a.poll_skipped {
+                        a.game_pause();
+                    }
                     if a.strip_popup {
                         a.place();
                     }
@@ -10814,6 +10879,14 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_window_that_covers_its_monitor_counts_as_full_screen() {
+        let screen = super::RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        assert!(super::covers(screen, screen));
+        assert!(super::covers(super::RECT { left: -8, top: -8, right: 1928, bottom: 1088 }, screen));
+        assert!(!super::covers(super::RECT { bottom: 1032, ..screen }, screen));
+    }
+
     use super::*;
 
     #[test]

@@ -115,6 +115,7 @@ Only measured stretches count: time when BatteryHub was not running, the PC was 
 Open the languages folder = Open the languages folder
 Other monitor = Other monitor
 Overview = Overview
+Pause battery reads while a game is full screen = Pause battery reads while a game is full screen
 Percent gained per hour. Charging sessions: {count}. = Percent gained per hour. Charging sessions: {count}.
 Percent lost per hour of use on battery. Gaps in monitoring are left out. = Percent lost per hour of use on battery. Gaps in monitoring are left out.
 Phone = Phone

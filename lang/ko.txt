@@ -114,6 +114,7 @@ Only measured stretches count: time when BatteryHub was not running, the PC was 
 Open the languages folder = 언어 폴더 열기
 Other monitor = 다른 모니터
 Overview = 개요
+Pause battery reads while a game is full screen = 게임이 전체 화면일 때 배터리 읽기 일시 중지
 Percent gained per hour. Charging sessions: {count}. = 시간당 충전량(%). 충전 세션: {count}.
 Percent lost per hour of use on battery. Gaps in monitoring are left out. = 배터리 사용 시간당 감소량(%). 모니터링 공백은 제외합니다.
 Phone = 휴대폰

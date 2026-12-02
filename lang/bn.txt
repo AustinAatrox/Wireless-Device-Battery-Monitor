@@ -113,6 +113,7 @@ Only measured stretches count: time when BatteryHub was not running, the PC was 
 Open the languages folder = ভাষার ফোল্ডার খুলুন
 Other monitor = অন্য মনিটর
 Overview = ওভারভিউ
+Pause battery reads while a game is full screen = গেম ফুল স্ক্রিনে থাকলে ব্যাটারি পড়া স্থগিত রাখুন
 Percent gained per hour. Charging sessions: {count}. = প্রতি ঘণ্টায় অর্জিত শতাংশ। চার্জিং সেশন: {count}।
 Percent lost per hour of use on battery. Gaps in monitoring are left out. = ব্যাটারিতে ব্যবহারের প্রতি ঘণ্টায় হারানো শতাংশ। মনিটরিংয়ের ফাঁক বাদ দেওয়া হয়।
 Phone = ফোন

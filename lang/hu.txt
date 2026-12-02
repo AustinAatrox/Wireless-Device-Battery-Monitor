@@ -114,6 +114,7 @@ Only measured stretches count: time when BatteryHub was not running, the PC was 
 Open the languages folder = Nyelvek mappájának megnyitása
 Other monitor = Másik monitor
 Overview = Áttekintés
+Pause battery reads while a game is full screen = Akkumulátor-lekérdezés szüneteltetése teljes képernyős játék közben
 Percent gained per hour. Charging sessions: {count}. = Óránként nyert százalék. Töltések: {count}.
 Percent lost per hour of use on battery. Gaps in monitoring are left out. = Akkumulátoros használat óránként elvesztett százaléka. A figyelés kimaradásai nem számítanak.
 Phone = Telefon
