@@ -9,6 +9,7 @@
 //! timer runs only while an animation runs, and the hover crosshair redraws just the chart.
 use std::cell::RefCell;
 use std::ffi::c_void;
+use std::path::Path;
 
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
@@ -181,23 +182,13 @@ pub fn delete_question(name: &str) -> String {
 
 /// Forgets a device: through the taskbar program (it owns the history and the device list), or in
 /// the history file and the settings when it does not run.
-fn delete_device(from: HWND, key: &str) -> bool {
+fn delete_device(from: HWND, key: &str) -> std::io::Result<()> {
     if let Some(main) = taskbar_window() {
-        return request_taskbar(main, from, COPY_DELETE, key.as_bytes()) == Some(COPY_DELETED);
+        return request_history_change(main, from, COPY_DELETE, key);
     }
-    let path = history::History::path(EDITION);
-    match std::fs::read(&path) {
-        Ok(b) => {
-            let mut h = history::History::decode(&b);
-            if h.remove(key) && h.save_to(&path).is_err() {
-                return false;
-            }
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return false,
-    }
+    remove_saved_measurements(&history::History::path(EDITION), SETTINGS_KEY, key)?;
     crate::settings::forget_device(SETTINGS_KEY, key);
-    true
+    Ok(())
 }
 
 /// Removes a device's custom icon. The taskbar program owns the setting and its image cache, so
@@ -230,17 +221,45 @@ fn request_taskbar(main: HWND, from: HWND, kind: usize, data: &[u8]) -> Option<u
 
 /// Deletes a device's measurements: through the taskbar program (it owns the history), or in the
 /// file itself when it does not run.
-fn reset_measurements(from: HWND, key: &str) {
-    if send_to_taskbar(from, COPY_RESET, key.as_bytes()) || taskbar_window().is_some() {
-        return;
+fn reset_measurements(from: HWND, key: &str) -> std::io::Result<()> {
+    if let Some(main) = taskbar_window() {
+        return request_history_change(main, from, COPY_RESET, key);
     }
-    let path = history::History::path(EDITION);
-    if let Ok(b) = std::fs::read(&path) {
-        let mut h = history::History::decode(&b);
-        if h.remove(key) {
-            let _ = h.save_to(&path);
-        }
+    remove_saved_measurements(&history::History::path(EDITION), SETTINGS_KEY, key)
+}
+
+fn request_history_change(main: HWND, from: HWND, kind: usize, key: &str) -> std::io::Result<()> {
+    let acknowledgement = if kind == COPY_DELETE { COPY_DELETED } else { 1 };
+    if request_taskbar(main, from, kind, key.as_bytes()) == Some(acknowledgement) {
+        return Ok(());
     }
+    // The operation may have been refused or the taskbar may have timed out.
+    Err(std::io::Error::from_raw_os_error(windows::Win32::Foundation::ERROR_RETRY.0 as i32))
+}
+
+pub fn show_history_error(from: HWND, error: &std::io::Error) {
+    unsafe {
+        MessageBoxW(
+            Some(from),
+            &HSTRING::from(error.to_string()),
+            &HSTRING::from(tr("Battery history")),
+            MB_OK | MB_ICONWARNING,
+        );
+    }
+}
+
+fn remove_saved_measurements(path: &Path, settings_key: &str, key: &str) -> std::io::Result<()> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let mut h = history::History::decode(&bytes);
+    let connections = crate::settings::connection_keys(&crate::settings::merged_targets(settings_key), key);
+    if h.remove_connections(&connections) {
+        h.save_to(path)?;
+    }
+    Ok(())
 }
 
 /// The user's own icon for a device, decoded at the requested size (#476). The dashboard is a
@@ -1640,11 +1659,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                                 MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
                             );
                             if answer == IDYES {
-                                reset_measurements(hwnd, &s.key);
-                                with(|d| {
-                                    d.load_history();
-                                    d.invalidate();
-                                });
+                                if let Err(error) = reset_measurements(hwnd, &s.key) {
+                                    show_history_error(hwnd, &error);
+                                } else {
+                                    with(|d| {
+                                        d.load_history();
+                                        d.invalidate();
+                                    });
+                                }
                             }
                         }
                     }
@@ -1663,7 +1685,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                                 &HSTRING::from(tr("Delete device")),
                                 MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
                             );
-                            if answer == IDYES && delete_device(hwnd, &s.key) {
+                            if answer == IDYES {
+                                if let Err(error) = delete_device(hwnd, &s.key) {
+                                    show_history_error(hwnd, &error);
+                                    return LRESULT(0);
+                                }
                                 // Another device, or close when it was the only one.
                                 let next = with(|d| {
                                     d.devices.retain(|(o, _)| o.key != s.key);
@@ -1870,6 +1896,37 @@ fn shown_detail(detail: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resetting_joined_measurements_on_disk_clears_backups_for_every_connection_and_bud() {
+        let settings_key = format!(r"Software\BatteryHubTest-reset-joined-{}", std::process::id());
+        let path = std::env::temp_dir().join(format!("bh-reset-joined-{}.bin", std::process::id()));
+        let mut h = history::History::default();
+        let keys = ["receiver", "cable", "bluetooth"];
+        let gap = history::gap_limit(1);
+        for (i, key) in keys.iter().enumerate() {
+            for suffix in ["", "#L", "#R"] {
+                h.record(&format!("{key}{suffix}"), 100 + i as u64, 75, false, false, gap);
+            }
+            h.keep_before_join(key);
+        }
+        for member in &keys[1..] {
+            assert!(h.merge_series(member, "receiver", gap));
+            assert!(crate::settings::set_merged(&settings_key, member, "receiver"));
+        }
+        h.record("cable-extra#L", 105, 33, false, false, gap);
+        h.save_to(&path).unwrap();
+        remove_saved_measurements(&path, &settings_key, "receiver").unwrap();
+
+        let mut saved = history::History::decode(&std::fs::read(&path).unwrap());
+        std::fs::remove_file(path).unwrap();
+        assert!(crate::install::delete_tree(crate::install::HKCU, &settings_key));
+        for key in keys {
+            saved.back_to_before_join(key);
+        }
+        assert_eq!(saved.keys().count(), 1);
+        assert_eq!(saved.latest("cable-extra#L").unwrap().level, 33);
+    }
 
     #[test]
     fn tooltip_is_erased_when_the_pointer_leaves_a_chip_that_expanded_under_it() {

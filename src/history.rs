@@ -61,6 +61,9 @@ pub struct History {
     devices: HashMap<String, Series>,
     dirty: bool,
     generation: u64,
+    // A read failed at startup. Until recovery, devices holds just the new samples,
+    // with the normal sampling interval and seven-day retention.
+    awaiting_load: bool,
 }
 
 pub fn now_secs() -> u64 {
@@ -256,13 +259,22 @@ impl History {
         changed
     }
 
+    /// Also erases each joined connection's backups, so separating cannot restore erased readings.
+    pub fn remove_connections(&mut self, keys: &[String]) -> bool {
+        let mut changed = false;
+        for key in keys {
+            changed |= self.remove(key);
+        }
+        changed
+    }
+
     pub fn keys(&self) -> impl Iterator<Item = &String> {
         self.devices.keys()
     }
 
     /// Changes not saved yet.
     pub fn is_dirty(&self) -> bool {
-        self.dirty
+        self.dirty || self.awaiting_load
     }
 
     pub fn encode(&self) -> Vec<u8> {
@@ -350,15 +362,23 @@ impl History {
 
     /// Loads the history; on the first start after v1.5, converts the old registry value.
     pub fn load(edition: &str, settings_key: &str) -> Self {
-        let path = Self::path(edition);
-        if let Ok(b) = std::fs::read(&path) {
-            return Self::decode(&b);
+        Self::load_from(&Self::path(edition), settings_key)
+    }
+
+    fn load_from(path: &Path, settings_key: &str) -> Self {
+        match std::fs::read(path) {
+            Ok(bytes) => return Self::decode(&bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                crate::util::debug_log(|| format!("cannot load battery history, will retry: {error}"));
+                return Self { awaiting_load: true, ..Self::default() };
+            }
         }
         match crate::util::reg_get_binary(settings_key, OLD_VALUE) {
             Some(b) => {
                 let mut h = Self::decode_v1(&b);
                 h.mark_dirty();
-                if h.save_to(&path).is_ok() {
+                if h.save_to(path).is_ok() {
                     crate::util::reg_delete_value(settings_key, OLD_VALUE);
                 }
                 h
@@ -369,8 +389,36 @@ impl History {
 
     /// Writes the history now (used at exit); clears the dirty flag on success.
     pub fn save_to(&mut self, path: &Path) -> std::io::Result<()> {
+        self.recover(path)?;
         write_atomic(path, &self.encode())?;
         self.dirty = false;
+        Ok(())
+    }
+
+    /// Retry a failed startup read before saving or changing a device's persisted history.
+    /// The readings collected since startup form a new stretch on the recovered timeline.
+    pub fn recover(&mut self, path: &Path) -> std::io::Result<()> {
+        if !self.awaiting_load {
+            return Ok(());
+        }
+        let mut loaded = match std::fs::read(path) {
+            Ok(bytes) => Self::decode(&bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(e) => return Err(e),
+        };
+        for (key, mut live) in self.devices.drain() {
+            let Some(first) = live.pts.first_mut().or(live.pending.as_mut()) else { continue };
+            first.flags |= START;
+            let saved = loaded.devices.entry(key).or_default();
+            if saved.pts.last().is_some_and(|p| p.t > first.t) {
+                saved.pts.truncate(saved.pts.partition_point(|p| p.t < first.t));
+            }
+            saved.pts.append(&mut live.pts);
+            saved.pending = live.pending;
+            loaded.mark_dirty();
+        }
+        loaded.prune(now_secs());
+        *self = loaded;
         Ok(())
     }
 
@@ -385,6 +433,7 @@ impl History {
 #[derive(Default)]
 pub struct HistoryWriter {
     pending: Option<PendingSave>,
+    retry_load_after: Option<std::time::Instant>,
 }
 
 struct PendingSave {
@@ -394,7 +443,18 @@ struct PendingSave {
 }
 
 impl HistoryWriter {
-    pub fn start(&mut self, history: &History, path: PathBuf, notify: impl FnOnce() + Send + 'static) -> bool {
+    pub fn start(&mut self, history: &mut History, path: PathBuf, notify: impl FnOnce() + Send + 'static) -> bool {
+        if history.awaiting_load {
+            let now = std::time::Instant::now();
+            if self.retry_load_after.is_some_and(|next| now < next) {
+                return false;
+            }
+            if history.recover(&path).is_err() {
+                self.retry_load_after = Some(now + std::time::Duration::from_secs(10));
+                return false;
+            }
+        }
+        self.retry_load_after = None;
         self.start_write(history, move |data| write_atomic(&path, &data), notify)
     }
 
@@ -438,6 +498,7 @@ impl HistoryWriter {
 
     /// Waits for the older snapshot, then writes the latest generation if it is still dirty.
     pub fn save_now(&mut self, history: &mut History, path: &Path) -> std::io::Result<()> {
+        history.recover(path)?;
         history.flush();
         let _ = self.finish(history);
         if history.is_dirty() {
@@ -739,6 +800,47 @@ mod tests {
     }
 
     #[test]
+    fn a_locked_history_is_reloaded_before_saving_new_readings() {
+        use std::fs::OpenOptions;
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let directory = std::env::temp_dir().join(format!("bh-history-locked-{}", std::process::id()));
+        let t = now_secs() - 300;
+        for background in [false, true] {
+            let path = directory.join(format!("{background}.bin"));
+            let mut original = History::default();
+            for key in ["mouse", "headset"] {
+                original.record(key, t, 80, false, false, GAP);
+            }
+            original.record("older-clock", t + 200, 80, false, false, GAP);
+            original.save_to(&path).unwrap();
+            let lock = OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+            let mut history = History::load_from(&path, "Software\\BatteryHubTestUnused");
+            let mut writer = HistoryWriter::default();
+            history.record("mouse", t + 60, 79, false, false, GAP);
+            history.record("keyboard", t + 60, 55, false, false, GAP);
+            history.record("older-clock", t + 120, 70, false, false, GAP);
+            assert!(!writer.start(&mut history, path.clone(), || {}));
+            assert!(writer.save_now(&mut history, &path).is_err());
+            drop(lock);
+
+            if background {
+                writer.retry_load_after = None; // next eligible background retry
+                assert!(writer.start(&mut history, path.clone(), || {}));
+                writer.finish(&mut history).unwrap().unwrap();
+            } else {
+                writer.save_now(&mut history, &path).unwrap();
+            }
+            let saved = History::decode(&std::fs::read(path).unwrap());
+            assert_eq!(saved.points("mouse").iter().map(|p| p.level).collect::<Vec<_>>(), [80, 79]);
+            assert_eq!(saved.latest("headset").unwrap().level, 80);
+            assert_eq!(saved.latest("keyboard").unwrap().level, 55);
+            assert_eq!(saved.points("older-clock"), &[Point { t: t + 120, level: 70, flags: START }]);
+        }
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn immediate_save_waits_for_the_old_snapshot_before_reset_and_exit() {
         let dir = std::env::temp_dir().join(format!("bh-hist-order-{}", std::process::id()));
         let path = dir.join("History.bin");
@@ -760,7 +862,7 @@ mod tests {
         assert!(writer.finish_ready(&mut history).is_none());
         assert!(history.remove("reset"));
         assert!(!history.record("kept", 150, 60, false, false, GAP)); // pending at exit
-        assert!(!writer.start(&history, path.clone(), || {}));
+        assert!(!writer.start(&mut history, path.clone(), || {}));
         let unblock = std::thread::spawn(move || release.send(()).unwrap());
         writer.save_now(&mut history, &path).unwrap();
         unblock.join().unwrap();
