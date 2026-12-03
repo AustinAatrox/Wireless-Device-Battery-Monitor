@@ -5903,13 +5903,13 @@ impl App {
                 }
             };
             let segs = batteryhub::history::segments(&series, from, now);
-            for seg in &segs {
-                for pair in seg.windows(2) {
-                    let (a, b) = (pair[0], pair[1]);
-                    // Steps, not slopes: a level holds until the next reading. The step takes the
-                    // colour of its level, the drop (or rise) the colour of the level it reaches.
-                    cv.line(to_x(a.t), to_y(a.level), to_x(b.t), to_y(a.level), lw, level_c(a.level as f64, a.charging()));
-                    cv.line(to_x(b.t), to_y(a.level), to_x(b.t), to_y(b.level), lw, level_c(b.level as f64, b.charging()));
+            let curves: Vec<Vec<(batteryhub::history::Point, f64)>> = segs.iter().map(|s| batteryhub::history::curve(s)).collect();
+            for line in &curves {
+                for pair in line.windows(2) {
+                    let ((a, ya), (b, yb)) = (pair[0], pair[1]);
+                    // A smooth curve like the sensor charts'; each piece takes the colour of the
+                    // reading it leads to.
+                    cv.line(to_x(a.t), to_yf(ya), to_x(b.t), to_yf(yb), lw, level_c(b.level as f64, b.charging()));
                 }
             }
             // Dotted "now" line in the middle.
@@ -5963,7 +5963,9 @@ impl App {
                 }
                 let v = if t.abs_diff(now) < 90 && lane_now { Some(level_now) } else { value_at(t) };
                 if let Some(v) = v {
-                    cv.disc(sx, to_yf(v), px(3.5), level_c(v, *charging && t >= now));
+                    // On the past side the dot sits on the curve; the title keeps the reading.
+                    let y = curves.iter().find_map(|line| batteryhub::history::curve_at(line, t)).filter(|_| t <= now).unwrap_or(v);
+                    cv.disc(sx, to_yf(y), px(3.5), level_c(v, *charging && t >= now));
                 }
                 scrub_texts.push((label.clone(), v, value_at(t.saturating_sub(3600))));
             }

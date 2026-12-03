@@ -497,9 +497,64 @@ pub fn segments(pts: &[Point], from: u64, to: u64) -> Vec<Vec<Point>> {
     out
 }
 
+/// A level held this long stays flat in a curve; shorter plateaus are crossed on a slope.
+const FLAT_SECS: u64 = 3600;
+
+/// The line a chart draws for one stretch of `segments`: a smooth curve, not steps. It goes through
+/// the changes (of level or charging) and both ends of a long plateau, with the 1-2-1 average of
+/// the sensor charts over them; the first and the last reading keep their level.
+pub fn curve(seg: &[Point]) -> Vec<(Point, f64)> {
+    let same = |a: &Point, b: &Point| a.level == b.level && a.charging() == b.charging();
+    let mut knots: Vec<Point> = Vec::new();
+    let mut since = 0;
+    for (i, p) in seg.iter().enumerate() {
+        let changed = i == 0 || !same(p, &seg[i - 1]);
+        if changed {
+            since = p.t;
+        }
+        let plateau_ends = seg.get(i + 1).is_none_or(|n| !same(p, n));
+        if changed || i + 1 == seg.len() || (plateau_ends && p.t.saturating_sub(since) > FLAT_SECS) {
+            knots.push(*p);
+        }
+    }
+    let at = |i: usize| f64::from(knots[i].level);
+    (0..knots.len())
+        .map(|i| {
+            let y = if i == 0 || i + 1 == knots.len() { at(i) } else { (at(i - 1) + 2.0 * at(i) + at(i + 1)) / 4.0 };
+            (knots[i], y)
+        })
+        .collect()
+}
+
+/// The height of a `curve` at time `t`; None outside it.
+pub fn curve_at(line: &[(Point, f64)], t: u64) -> Option<f64> {
+    let i = line.iter().rposition(|(p, _)| p.t <= t)?;
+    let (a, ya) = line[i];
+    match line.get(i + 1) {
+        Some((b, yb)) => Some(ya + (yb - ya) * (t - a.t) as f64 / (b.t - a.t).max(1) as f64),
+        None => (t == a.t).then_some(ya),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn curve_slopes_between_changes_and_keeps_long_plateaus_flat() {
+        let p = |t, level| Point { t, level, flags: 0 };
+        // A staircase of short plateaus: only the changes stay, so it is one slope.
+        let line = curve(&[p(0, 80), p(600, 80), p(1200, 75), p(1800, 75), p(2400, 70), p(3000, 70)]);
+        assert_eq!(line.iter().map(|(p, y)| (p.t, *y)).collect::<Vec<_>>(), [(0, 80.0), (1200, 75.0), (2400, 71.25), (3000, 70.0)]);
+        assert_eq!(curve_at(&line, 600), Some(77.5));
+        assert_eq!(curve_at(&line, 3000), Some(70.0));
+        assert_eq!(curve_at(&line, 3001), None);
+        // Hours at one level: both ends of the plateau stay.
+        let line = curve(&[p(0, 80), p(20_000, 80), p(20_600, 60)]);
+        assert_eq!(line.iter().map(|(p, _)| p.t).collect::<Vec<_>>(), [0, 20_000, 20_600]);
+        assert!(curve(&[]).is_empty());
+        assert_eq!(curve(&[p(5, 40)]), [(p(5, 40), 40.0)]);
+    }
 
     const GAP: u64 = 16 * 60;
 

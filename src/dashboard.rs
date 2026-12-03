@@ -1311,7 +1311,7 @@ impl Dash {
         );
     }
 
-    /// Card with a step chart of the level over `span` seconds up to now: green on battery, blue
+    /// Card with a smooth chart of the level over `span` seconds up to now: green on battery, blue
     /// while charging (with a band behind it), nothing where there was no reading.
     #[allow(clippy::too_many_arguments)]
     fn chart_card(&mut self, b: &mut Buffer, r: RECT, title: &str, span: u64, markers: bool, which: u8) {
@@ -1346,11 +1346,11 @@ impl Dash {
         self.hits.add(plot, ID_CHART + self.charts.len() as u32 - 1);
         let (x0, x1, y0, y1) = (plot.left as f32, plot.right as f32, plot.top as f32, plot.bottom as f32);
         let to_x = |tt: u64| x0 + (x1 - x0) * (tt.saturating_sub(from) as f32 / span as f32).clamp(0.0, 1.0);
-        let to_y = |l: u8| y1 - (y1 - y0) * l as f32 / 100.0;
+        let to_y = |l: f64| y1 - (y1 - y0) * l as f32 / 100.0;
         // Grid: 0, 50, 100 % with labels.
         let af = self.fonts.get(self.px(11.0), 400, Face::Text);
         for l in [0u8, 25, 50, 75, 100] {
-            let y = to_y(l).round() as i32;
+            let y = to_y(f64::from(l)).round() as i32;
             let c = if l % 50 == 0 { t.stroke } else { gui::mix(t.card, t.stroke, 0.5) };
             b.fill(plot.left, y, plot.right - plot.left, 1, c);
             if l % 50 == 0 {
@@ -1402,42 +1402,38 @@ impl Dash {
             b.text(&tr("No readings in this period yet."), mf, t.faint, plot, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         }
         for seg in &segs {
-            // The last reading holds until the next one; the newest one is drawn up to its time.
-            for (i, a) in seg.iter().enumerate() {
-                let end = seg.get(i + 1).map(|n| n.t).unwrap_or(a.t);
-                let (xa, xb) = (to_x(a.t), to_x(end).min(limit));
+            // A smooth curve like the sensor charts'; the newest reading is drawn up to its time.
+            let line = history::curve(seg);
+            for (i, &(a, ya)) in line.iter().enumerate() {
+                let xa = to_x(a.t);
                 if xa > limit {
                     break;
                 }
                 let c = if a.charging() { t.blue } else { t.green };
-                if a.charging() && xb > xa {
-                    b.rrect(xa, y0, xb - xa, y1 - y0, 0.0, c, 0.10);
-                }
-                let ya = to_y(a.level);
-                for col in xa.round() as i32..xb.round() as i32 {
-                    b.column_fade(col, ya, y1, c, 0.22);
-                }
-                b.line(xa, ya, xb.max(xa), ya, lw, c, 1.0);
-                if let Some(n) = seg.get(i + 1)
-                    && to_x(n.t) <= limit
-                {
+                if let Some(&(n, yn)) = line.get(i + 1) {
+                    let (full, ya, yn) = (to_x(n.t), to_y(ya), to_y(yn));
+                    let xb = full.min(limit);
+                    let height = |x: f32| ya + (yn - ya) * ((x - xa) / (full - xa).max(0.001)).clamp(0.0, 1.0);
+                    if a.charging() && xb > xa {
+                        b.rrect(xa, y0, xb - xa, y1 - y0, 0.0, c, 0.10);
+                    }
                     let nc = if n.charging() { t.blue } else { t.green };
-                    b.line(to_x(n.t), ya, to_x(n.t), to_y(n.level), lw, nc, 1.0);
+                    for col in xa.round() as i32..xb.round() as i32 {
+                        b.column_fade(col, height(col as f32 + 0.5), y1, nc, 0.22);
+                    }
+                    b.line(xa, ya, xb.max(xa), height(xb), lw, nc, 1.0);
                 }
                 // Charge start / end markers.
-                if markers {
-                    let prev_chg = i > 0 && seg[i - 1].charging();
-                    if a.charging() != prev_chg && i > 0 {
-                        b.circle(xa, ya, 4.0 * self.s, t.card, 1.0);
-                        b.circle(xa, ya, 3.0 * self.s, t.blue, 1.0);
-                    }
+                if markers && i > 0 && a.charging() != line[i - 1].0.charging() {
+                    b.circle(xa, to_y(ya), 4.0 * self.s, t.card, 1.0);
+                    b.circle(xa, to_y(ya), 3.0 * self.s, t.blue, 1.0);
                 }
             }
-            if let Some(last) = seg.last()
+            if let Some(&(last, y)) = line.last()
                 && to_x(last.t) <= limit
             {
                 let c = if last.charging() { t.blue } else { t.green };
-                b.circle(to_x(last.t), to_y(last.level), 3.5 * self.s, c, 1.0);
+                b.circle(to_x(last.t), to_y(y), 3.5 * self.s, c, 1.0);
             }
         }
     }
@@ -1475,7 +1471,11 @@ impl Dash {
         let ph = plot.bottom - plot.top;
         let (text, dot) = match self.level_at(which, tt) {
             Some(p) => {
-                let y = plot.bottom - (ph as f32 * p.level as f32 / 100.0) as i32;
+                let on_curve = history::segments(self.series_of(which), from, to)
+                    .iter()
+                    .find_map(|seg| history::curve_at(&history::curve(seg), tt))
+                    .unwrap_or(f64::from(p.level));
+                let y = plot.bottom - (ph as f32 * on_curve as f32 / 100.0) as i32;
                 (
                     format!("{}  ·  {}%  ·  {}", fmt_when(tt, history::now_secs()), p.level, if p.charging() { tr("charging") } else { tr("on battery") }),
                     Some((y, p.charging())),
