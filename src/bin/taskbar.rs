@@ -293,10 +293,11 @@ const DBT_DEVICEREMOVECOMPLETE: usize = 0x8004;
 const FALLBACK_AFTER_TICKS: u32 = 3;
 /// Ticks with room again before the notification-area icons go back to the widget.
 const CROWDED_CONFIRM_TICKS: u32 = 3;
-/// Ticks without room before switching to notification-area icons, to debounce brief overlaps (#609).
-const CROWDED_ENTER_TICKS: u32 = 3;
+/// Ticks without room before the widget gives way to notification-area icons: Windows' own tray
+/// indicators come and go for several seconds, which must not switch modes and back (#609).
+const CROWDED_ENTER_TICKS: u32 = 15;
 /// A shown widget without room stays that long (following the notification area) before it hides.
-const NO_ROOM_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+const NO_ROOM_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
 /// Seconds without room before a notification says so: Windows' own indicators (microphone,
 /// location) take the space for a short while.
 const ROOM_SAID_TICKS: u32 = 30;
