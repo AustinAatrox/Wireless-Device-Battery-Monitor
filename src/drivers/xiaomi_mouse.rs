@@ -1,18 +1,19 @@
-//! Xiaomi Gaming Mouse 2 on its 2.4 GHz receiver (2717:5111), interface 3, FFEF, 64-byte feature
-//! report 05. Protocol taken from Xiaomi's own driver and tried on the mouse by ziui1008 (issue
+//! Xiaomi Gaming Mouse 2 on its 2.4 GHz receiver (2717:5111) or USB cable (2717:5110), interface 3,
+//! FFEF, 64-byte feature report 05. Protocol taken from Xiaomi's own driver and tried on the mouse by ziui1008 (issue
 //! #1080); implemented here from those facts:
 //!
 //!   set feature  05 01 16 00 ...                 01 = the paired mouse, 16 = battery
 //!   get feature  05 S1 16 03 CH LL ..            S 0 = answered, 1 = still asking the mouse
 //!                                                CH 1/3 on battery, 2 charging, 4 full; LL level
 //!
-//! Only this read is sent. Not tried on hardware here.
+//! Only this read is sent, the same on both (tried on both by ziui1008). Not tried on hardware here.
 use crate::device::{DeviceKind, DeviceStatus, PollContext};
 use crate::hid::{HidColl, HidDev};
 use crate::util::sleep_ms;
 
 const VID: u16 = 0x2717;
-const PID: u16 = 0x5111;
+const RECEIVER: u16 = 0x5111;
+const CABLE: u16 = 0x5110;
 const REPORT: u8 = 0x05;
 const LEN: usize = 64;
 
@@ -46,23 +47,28 @@ fn read(c: &HidColl) -> Option<(i32, bool)> {
 }
 
 pub fn poll(ctx: &mut PollContext) {
-    if ctx.is_claimed(VID, PID) {
-        return;
+    // The cable first: with the mouse on it the receiver says the mouse is away.
+    for (pid, via) in [(CABLE, "USB cable"), (RECEIVER, "2.4 GHz receiver")] {
+        if ctx.is_claimed(VID, pid) {
+            continue;
+        }
+        let colls = ctx.find(VID, pid, |c| c.page() == 0xFFEF && usize::from(c.feat_len()) == LEN);
+        let Some((percent, charging)) = colls.iter().find_map(read) else { continue };
+        let s = DeviceStatus {
+            key: "xiaomi:5111".into(),
+            name: "Xiaomi Gaming Mouse 2".into(),
+            kind: DeviceKind::Mouse,
+            via: via.into(),
+            hw: Some((VID, pid)),
+            grace_sec: 300,
+            percent,
+            charging,
+            ..Default::default()
+        };
+        ctx.add(s, VID, pid);
+        // One mouse, one entry.
+        ctx.claim(VID, RECEIVER);
     }
-    let colls = ctx.find(VID, PID, |c| c.page() == 0xFFEF && usize::from(c.feat_len()) == LEN);
-    let Some((percent, charging)) = colls.iter().find_map(read) else { return };
-    let s = DeviceStatus {
-        key: "xiaomi:5111".into(),
-        name: "Xiaomi Gaming Mouse 2".into(),
-        kind: DeviceKind::Mouse,
-        via: "2.4 GHz receiver".into(),
-        hw: Some((VID, PID)),
-        grace_sec: 300,
-        percent,
-        charging,
-        ..Default::default()
-    };
-    ctx.add(s, VID, PID);
 }
 
 #[cfg(test)]
