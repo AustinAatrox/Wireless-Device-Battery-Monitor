@@ -441,6 +441,8 @@ If the slots are hidden, separated, or too narrow for the strip, BatteryHub uses
 | Razer BlackShark V3 X | Over its HyperSpeed dongle `1532:057D` or USB cable `057C` (protocol from OpenRazer PR #2899, verified on a `057D` dongle by [TaskbarVitals](https://github.com/symNistaken/TaskbarVitals), GPL-3.0) |
 | MCHOSE V9 Pro 2 | Headset over its dongle `3837:6011` (M HUB's battery read, verified on a V9 Pro 2 by [TaskbarVitals](https://github.com/symNistaken/TaskbarVitals), GPL-3.0) |
 | MCHOSE V9 Turbo+ | Headset `3837:600A`, on the X9's read (confirmed on the headset in [HaloBattery](https://github.com/HeyOkay/HaloBattery) #193, MIT) |
+| MCHOSE V9 Turbo | Headset `3837:600D`, on the same read; checked on hardware, matching M HUB |
+| Ulanzi Vibe Key (AU05) | Wireless microphone with keys on its USB dongle `FFF1:00DD`; protocol read from Ulanzi Studio and checked on the device by its owner, not tried on hardware here |
 | DAREU EM901X; Fantech Helios Go XD5 | EM901X on its receiver `260D:1074` or cable `260D:1090`; XD5 on its dongle `25A7:FA7C` or cable `FA7B` (protocol from [TaskbarVitals](https://github.com/symNistaken/TaskbarVitals), GPL-3.0, both tested there) |
 | Mice on the Niceboy MW400 receiver | `248A:FA02`, e.g. Niceboy MW400, Empire Gaming RF908 (protocol from [TaskbarVitals](https://github.com/symNistaken/TaskbarVitals), GPL-3.0, read on an MW400 there) |
 | Fantech Raigor III / II | On the `1EA7:0066` / `0064` dongle (protocol from [t20-battery](https://github.com/tuttizpro218/t20-battery) and [TaskbarVitals](https://github.com/symNistaken/TaskbarVitals), GPL-3.0). A Raigor III sends no level: it is shown as connected with "?" ([#904](../../issues/904)) |
