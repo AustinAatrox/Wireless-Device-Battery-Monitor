@@ -2016,6 +2016,21 @@ fn side_by_side(left: &Mask, right: &Mask, gap: i32) -> Mask {
     Mask { w, h, a }
 }
 
+/// A 1-2-1 moving average over three samples, with the ends clamped to their neighbour. The
+/// charts draw this instead of the raw readings so spikes stay readable; summaries keep the
+/// original values.
+fn smooth3<T>(values: &[T]) -> Vec<T>
+where
+    T: Copy + From<u8> + core::ops::Add<Output = T> + core::ops::Div<Output = T>,
+{
+    if values.is_empty() {
+        return Vec::new();
+    }
+    (0..values.len())
+        .map(|i| (values[i.saturating_sub(1)] + values[i] + values[i] + values[(i + 1).min(values.len() - 1)]) / T::from(4))
+        .collect()
+}
+
 /// The network sensor's two speeds, each behind its own drawn arrow: on one line, or one over the
 /// other on a narrow (vertical) taskbar. Every part keeps a fixed place and width (room for three
 /// digits and the unit), so changing speeds never move the strip or its neighbours.
@@ -5490,10 +5505,11 @@ impl App {
             }
             // Newest at the right end; a full log spans the width.
             let at_x = |i: usize| x1 - (x1 - x0) * (log.len() - 1 - i) as i32 / (batteryhub::sysmon::LOG_LEN as i32 - 1);
+            let values: Vec<i32> = log.iter().copied().collect();
+            let smooth = smooth3(&values);
             let lw = px(2.0).max(1);
-            for (i, (&a, &b)) in log.iter().zip(log.iter().skip(1)).enumerate() {
-                cv.line(at_x(i), at_y(a), at_x(i + 1), at_y(a), lw, line_c);
-                cv.line(at_x(i + 1), at_y(a), at_x(i + 1), at_y(b), lw, line_c);
+            for (i, (&a, &b)) in smooth.iter().zip(smooth.iter().skip(1)).enumerate() {
+                cv.line(at_x(i), at_y(a), at_x(i + 1), at_y(b), lw, line_c);
             }
             let summary_y = top + chart_h + px(10.0);
             if let Some(&max) = log.iter().max() {
@@ -5576,9 +5592,7 @@ impl App {
             }
             let at_x = |i: usize| x1 - (x1 - x0) * (series.len() - 1 - i) as i32 / (batteryhub::sysmon::LOG_LEN as i32 - 1);
             // A light 1-2-1 average: network rates are spiky.
-            let smooth: Vec<u64> = (0..series.len())
-                .map(|i| (series[i.saturating_sub(1)] + 2 * series[i] + series[(i + 1).min(series.len() - 1)]) / 4)
-                .collect();
+            let smooth = smooth3(series);
             let lw = px(2.0).max(1);
             for (i, (&a, &b)) in smooth.iter().zip(smooth.iter().skip(1)).enumerate() {
                 cv.line(at_x(i), at_y(a), at_x(i + 1), at_y(b), lw, color);
@@ -11065,6 +11079,13 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn smooth3_averages_three_neighbours_and_keeps_the_ends() {
+        assert_eq!(smooth3(&[0u64, 100, 0]), [25, 50, 25]);
+        assert_eq!(smooth3(&[0i32, -8, 0]), [-2, -4, -2]);
+        assert!(smooth3::<u64>(&[]).is_empty());
+    }
 
     #[test]
     fn stored_releases() {
