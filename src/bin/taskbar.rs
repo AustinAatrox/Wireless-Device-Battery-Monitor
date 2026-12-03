@@ -434,6 +434,7 @@ const _: () = assert!(
 pub const MAIN_CLASS: windows::core::PCWSTR = w!("BatteryHub.Taskbar.Main");
 const STRIP_CLASS: windows::core::PCWSTR = w!("BatteryHub.Taskbar.Strip");
 const SETTINGS_KEY: &str = batteryhub::install::TASKBAR.settings_key;
+const OVERFLOW_NOTICE_SHOWN: &str = "TaskbarOverflowNoticeShown";
 /// Folder name of this edition's data (%LOCALAPPDATA%\BatteryHub\Taskbar).
 const EDITION: &str = batteryhub::install::TASKBAR.short;
 
@@ -608,11 +609,9 @@ struct App {
     menu_on: HWND,
     /// Copies that lost their room during placement: they pop out (place_mirror_at).
     pop_out: RefCell<Vec<HWND>>,
-    /// When each taskbar without room was last said (one notification per monitor, at most every
-    /// 10 minutes).
-    short_said: HashMap<isize, Instant>,
     /// Consecutive ticks each taskbar has been short, before saying so (#609).
     short_ticks: HashMap<isize, u32>,
+    overflow_notice_shown: bool,
     last_place: (RECT, RECT, i32),
     /// Main strip uses a topmost popup owned by `Shell_TrayWnd` (e.g. when Start11's SDTaskbar
     /// sits inside `Shell_TrayWnd` and fights child-window Z-order).
@@ -726,8 +725,6 @@ struct App {
     /// Phones with "Rising level means charging": (last level, charging as worked out, when the
     /// level last changed).
     rising: HashMap<String, (i32, bool, Instant)>,
-    /// When "not enough room" was last said (once per crowding, at most every 10 minutes).
-    crowded_said: Option<Instant>,
     /// "SHELLHOOK" message: windows opening and closing.
     shell_msg: u32,
     /// Copies of the strip on the taskbars of other monitors ("Show widget on"): (taskbar, strip).
@@ -4280,33 +4277,13 @@ impl App {
             let rooms = self.rooms.borrow();
             !bars.is_empty() && bars.iter().all(|b| rooms.get(b) == Some(&false))
         };
-        // One taskbar without room while others have it: said for that monitor.
-        let short: HashSet<isize> = {
-            let rooms = self.rooms.borrow();
-            bars.iter().filter(|b| rooms.get(b) == Some(&false)).copied().collect()
-        };
-        // A tray-icon change lasting a single tick used to send a notification and switch to
-        // notification-area icons, then switch straight back (#609). Require the answer to hold
-        // for a few ticks before saying it or changing modes.
-        self.short_ticks.retain(|b, _| short.contains(b));
-        let new: Vec<isize> = short.iter().filter_map(|b| {
-            let n = self.short_ticks.entry(*b).or_insert(0);
-            *n += 1;
-            (*n == ROOM_SAID_TICKS).then_some(*b)
-        }).collect();
-        if crowded {
-            if !new.is_empty() && self.crowded_said.is_none_or(|t| t.elapsed().as_secs() >= 600) {
-                self.crowded_said = Some(Instant::now());
-                self.notify_info(&tr("Not enough room on the taskbar"), &tr("The battery levels are shown as notification-area icons until there is room again. You can also move the widget: right-click it → Widget position."));
-            }
-        } else {
-            for b in new {
-                if self.short_said.get(&b).is_none_or(|t| t.elapsed().as_secs() >= 600) {
-                    self.short_said.insert(b, Instant::now());
-                    let label = monitor_label(HWND(b as *mut c_void));
-                    dbg_log(&format!("not enough room on {label}"));
-                    self.notify_info(&trf("Not enough room on the taskbar of {monitor}", &[("monitor", &label)]), &tr(SHORT_ROOM_TEXT));
-                }
+        if let Some(bar) = self.overflow_notice_due(&bars) {
+            if crowded {
+                self.notify_overflow(&tr("Not enough room on the taskbar"), &tr("The battery levels are shown as notification-area icons until there is room again. You can also move the widget: right-click it → Widget position."));
+            } else {
+                let label = monitor_label(HWND(bar as *mut c_void));
+                dbg_log(&format!("not enough room on {label}"));
+                self.notify_overflow(&trf("Not enough room on the taskbar of {monitor}", &[("monitor", &label)]), &tr(SHORT_ROOM_TEXT));
             }
         }
         if crowded == self.crowded {
@@ -4325,6 +4302,20 @@ impl App {
         } else if !self.fallback {
             self.remove_tray();
         }
+    }
+
+    fn overflow_notice_due(&mut self, bars: &[isize]) -> Option<isize> {
+        if self.overflow_notice_shown {
+            return None;
+        }
+        let rooms = self.rooms.borrow();
+        let short: HashSet<isize> = bars.iter().filter(|b| rooms.get(b) == Some(&false)).copied().collect();
+        self.short_ticks.retain(|b, _| short.contains(b));
+        short.iter().filter_map(|b| {
+            let n = self.short_ticks.entry(*b).or_insert(0);
+            *n += 1;
+            (*n == ROOM_SAID_TICKS).then_some(*b)
+        }).min()
     }
 
     // ---- other monitors ("Show widget on") -----------------------------------------------------
@@ -7332,8 +7323,8 @@ impl App {
         }
     }
 
-    /// Shows a Windows notification with the app's icon (see notify_low).
-    fn notify_info(&mut self, title: &str, text: &str) {
+    /// Shows the first overflow hint and remembers it after Windows accepts the notification.
+    fn notify_overflow(&mut self, title: &str, text: &str) {
         let size = unsafe { windows::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CXSMICON, windows::Win32::UI::HiDpi::GetDpiForSystem()) };
         let icon = unsafe {
             let hinst = GetModuleHandleW(None).unwrap_or_default();
@@ -7358,6 +7349,9 @@ impl App {
             self.notify_icon = Some(icon);
             SetTimer(Some(self.main), TIMER_NOTIFY, 60_000, None);
         }
+        self.overflow_notice_shown = true;
+        self.short_ticks.clear();
+        save_dword(OVERFLOW_NOTICE_SHOWN, 1);
     }
 
     /// Removes the temporary notification icon.
@@ -7601,6 +7595,7 @@ impl App {
 impl App {
     /// Re-reads the taskbar theme and TaskbarOffset (start-up and WM_SETTINGCHANGE only).
     fn refresh_settings(&mut self) {
+        self.overflow_notice_shown |= batteryhub::util::reg_get_dword(SETTINGS_KEY, OVERFLOW_NOTICE_SHOWN) == Some(1);
         settings::forget_obsolete_merges(SETTINGS_KEY);
         self.light = ui::taskbar_is_light();
         self.offset = batteryhub::util::reg_get_dword(SETTINGS_KEY, "TaskbarOffset").unwrap_or(0);
@@ -10981,6 +10976,17 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_seen_overflow_hint_is_not_scheduled_on_another_monitor() {
+        let mut app = App::default();
+        app.rooms.borrow_mut().extend([(1, false), (2, false)]);
+        app.short_ticks.insert(1, ROOM_SAID_TICKS - 1);
+        assert_eq!(app.overflow_notice_due(&[1, 2]), Some(1));
+        app.overflow_notice_shown = true;
+        app.short_ticks.insert(2, ROOM_SAID_TICKS - 1);
+        assert_eq!(app.overflow_notice_due(&[1, 2]), None);
+    }
 
     #[test]
     fn stored_releases() {
