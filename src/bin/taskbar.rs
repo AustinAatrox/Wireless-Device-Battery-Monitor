@@ -386,6 +386,8 @@ const ID_TEXT_SIZE_FIRST: usize = 230;
 const ID_TEXT_BOLD: usize = 236;
 const ID_PAUSE_IN_GAMES: usize = 250;
 const ID_CPU_REMOVE: usize = 251;
+/// "Mouse DPI on the hover card".
+const ID_MOUSE_DPI: usize = 252;
 
 /// Widget positions (registry WidgetLeft): next to the clock, at the left end, right after the
 /// taskbar icons, right before them (centred icons), or where it was put with the mouse.
@@ -6150,7 +6152,7 @@ impl App {
     /// Left click on a DPI chip: the mouse switches to that stage.
     fn card_click(&mut self) {
         let Some(content) = self.card_anim.content.clone() else { return };
-        let Some((slot, _)) = self.card_dpi_slot(&content) else { return };
+        let Some((slot, value)) = self.card_dpi_slot(&content) else { return };
         let Some(d) = self.devices.get(&content.key) else { return };
         if d.status.dpi.as_ref().map(|s| s.active) == Some(slot) {
             return;
@@ -6162,7 +6164,7 @@ impl App {
         let key = content.key.clone();
         let main = self.main;
         batteryhub::window_results::spawn(main, WM_DPI_DONE, move || {
-            let dpi = batteryhub::drivers::razer::set_dpi_stage(vid, pid, slot);
+            let dpi = if vid == 0x046D { batteryhub::drivers::logitech::set_dpi(&key, value) } else { batteryhub::drivers::razer::set_dpi_stage(vid, pid, slot) };
             batteryhub::drivers::razer::BUSY.store(false, std::sync::atomic::Ordering::Relaxed);
             (key, dpi)
         });
@@ -8815,6 +8817,8 @@ unsafe fn show_menu(from: Option<HWND>) {
                 icons.set(settings_menu, ID_ON_CHANGE as u32, false, ui::glyph::USB);
                 let _ = AppendMenuW(settings_menu, MF_STRING | check(pause_in_games()), ID_PAUSE_IN_GAMES, &windows::core::HSTRING::from(tr("Pause battery reads while a game is full screen")));
                 icons.set(settings_menu, ID_PAUSE_IN_GAMES as u32, false, ui::glyph::SILENT);
+                let _ = AppendMenuW(settings_menu, MF_STRING | check(batteryhub::drivers::razer::dpi_shown()), ID_MOUSE_DPI, &windows::core::HSTRING::from(tr("Mouse DPI on the hover card (Razer, Logitech)")));
+                icons.set(settings_menu, ID_MOUSE_DPI as u32, false, ui::glyph::TOUCH);
                 let _ = AppendMenuW(
                     settings_menu,
                     MF_STRING | check(ps_bluetooth()),
@@ -9276,6 +9280,16 @@ unsafe fn show_menu(from: Option<HWND>) {
                     ON_CHANGE.store(on as u8, std::sync::atomic::Ordering::Relaxed);
                 }
                 ID_PAUSE_IN_GAMES => save_dword("PauseInGames", !pause_in_games() as u32),
+                ID_MOUSE_DPI => {
+                    let on = !batteryhub::drivers::razer::dpi_shown();
+                    save_dword(batteryhub::drivers::razer::DPI_VALUE, on as u32);
+                    with_app(|a| {
+                        if !on {
+                            a.devices.values_mut().for_each(|t| t.status.dpi = None);
+                        }
+                        a.start_poll();
+                    });
+                }
                 ID_PS_BLUETOOTH => {
                     save_dword(batteryhub::drivers::playstation::BT_FULL_VALUE, !ps_bluetooth() as u32);
                     with_app(|a| a.start_poll());

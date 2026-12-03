@@ -143,7 +143,8 @@ pub struct HidReceiver {
     pub only_receiver: bool,
 }
 
-/// The DPI stages a mouse keeps on board (Razer: five), and which one is in use. The stage's
+/// The DPI chips of a mouse: Razer's on-board stages (five); for Logitech a few preset values and the
+/// one in use (token 0). Razer's stages: and which one is in use. The stage's
 /// token is what the mouse identifies the stage by, so a stage can be switched by writing the
 /// table back with another token active.
 #[derive(Clone, Debug, Default, PartialEq)]
