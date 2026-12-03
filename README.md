@@ -577,6 +577,7 @@ Devices that were requested but cannot be supported for now, and why. Most of th
 | J.ZAO N990 keyboard | `362D:D103` | No documented battery read for this receiver; commands are not guessed | [#928](../../issues/928) |
 | DP-HS-1004 headset | `0BDA:87CC` | No documented battery read for this dongle; commands are not guessed | — |
 | Rapoo VT350 | `24AE:4133` | No documented read, and the receiver sends nothing by itself | [#930](../../issues/930) |
+| Redragon DITI K585RGB-KS keyboard | `062A:38B3`, cable `062A:8555` | No documented battery read; commands are not guessed | [#1100](../../issues/1100) |
 | Rapoo 2.4G keyboard | `24AE:2013` | No documented battery read; commands are not guessed | — |
 | DJI Mic Mini receiver | `2CA3:4011` | The battery is on a USB interface Windows has no driver for; reading it would need a WinUSB driver installed by hand | — |
 | ROCCAT Kone XP Air | `1E7D:2CB6` | No documented battery read (the one known for the Kone Pro Air is for another mouse) | — |
