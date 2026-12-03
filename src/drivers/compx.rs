@@ -47,7 +47,7 @@ const fn p(vid: u16, pid: u16, name: &'static str, group: &'static str, cable: b
     Product { vid, pid, name, group, cable }
 }
 
-const PRODUCTS: [Product; 91] = [
+const PRODUCTS: [Product; 92] = [
     p(0x3554, 0xF5BC, "Dark Project ME5 Pro", "darkproject-me5", false),
     // Redragon M916 family (K1NG), also Machenike's L7 Air 4K: receiver and cable, the same 08 04
     // read tested on an M916-ULT by MouseBatteryIndicator
@@ -148,6 +148,7 @@ const PRODUCTS: [Product; 91] = [
     // Not confirmed on these ids either: reported with the CompX receivers' collections.
     p(0x379A, 0x0CF0, "HATOR Quasar 3WL", "quasar3wl", false),
     p(0x260D, 0x1156, "DAREU CM610 MAX", "cm610max", false), // #926
+    p(0x260D, 0x1115, "DAREU A950 PRO", "a950pro", false), // #1027, both queries sent by its owner
     p(0x260D, 0x1261, "DAREU AE6 V2", "ae6v2", false), // #927
     // MpandaMouse 4K (#856): read by the original C++ BatteryHub, as its reporter confirms there.
     p(0x3554, 0xF5AC, "MpandaMouse 4K", "f5ac", false),

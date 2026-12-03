@@ -386,6 +386,8 @@ const ID_TEXT_SIZE_FIRST: usize = 230;
 const ID_TEXT_BOLD: usize = 236;
 const ID_PAUSE_IN_GAMES: usize = 250;
 const ID_CPU_REMOVE: usize = 251;
+/// "Mouse DPI on the hover card".
+const ID_MOUSE_DPI: usize = 252;
 
 /// Widget positions (registry WidgetLeft): next to the clock, at the left end, right after the
 /// taskbar icons, right before them (centred icons), or where it was put with the mouse.
@@ -669,6 +671,7 @@ struct App {
     history_writer: batteryhub::history::HistoryWriter,
     /// Last time the history was written.
     history_saved: Option<Instant>,
+    history_pruned: Option<Instant>,
     tip_for: Option<usize>,
     tracking: bool,
     taskbar_created: u32,
@@ -3191,27 +3194,32 @@ impl App {
         if self.use_tray_space && strip == self.strip { 4.0 } else { 8.0 }
     }
 
-    /// Whether the widget in `strip` fits at client `left`, `top` of `bar`, `w` wide.
+    /// Whether the widget fits at client `left`, `top` of `bar`, or is waiting for a room check.
     #[allow(clippy::too_many_arguments)]
-    fn fits_at(&self, bar: HWND, br: RECT, left: i32, top: i32, w: i32, right: i32, lay: &Layout, shown: bool) -> bool {
+    fn fits_at(&self, bar: HWND, br: RECT, left: i32, top: i32, w: i32, right: i32, lay: &Layout, shown: bool) -> Option<bool> {
         let mut x0 = POINT { x: left, y: top };
         unsafe {
             let _ = ClientToScreen(bar, &mut x0);
         }
         // Put there with the mouse: stays there.
+        if lay.side == SIDE_FREE {
+            return Some(true);
+        }
+        if x0.x + w > right {
+            return Some(false);
+        }
         let age = if lay.side != SIDE_RIGHT { ROOM_LEFT_AGE } else { ROOM_AGE };
-        lay.side == SIDE_FREE
-            || batteryhub::tray_probe::room(bar, br, x0.x, x0.x + w, self.main, WM_TRAY_PROBED, age, shown).is_none_or(|r| r) && x0.x + w <= right
+        batteryhub::tray_probe::room(bar, br, x0.x, x0.x + w, self.main, WM_TRAY_PROBED, age, shown)
     }
 
     /// Whether the widget in `strip` has room (see `fits_at`). One without room in the user's
     /// style is first drawn as rings; only when those don't fit either is there no room.
     #[allow(clippy::too_many_arguments)]
-    fn room_or_squeeze(&self, strip: HWND, bar: HWND, br: RECT, left: i32, top: i32, w: i32, right: i32, s: f32, lay: &Layout) -> bool {
+    fn room_or_squeeze(&self, strip: HWND, bar: HWND, br: RECT, left: i32, top: i32, w: i32, right: i32, s: f32, lay: &Layout) -> Option<bool> {
         let key = strip.0 as isize;
         let squeezed = self.squeezed.borrow().contains_key(&key);
         let shown = unsafe { IsWindowVisible(strip).as_bool() };
-        let fits = self.fits_at(bar, br, left, top, w, right, lay, shown);
+        let fits = self.fits_at(bar, br, left, top, w, right, lay, shown)?;
         let lk = self.look_for_bar(bar);
         let (now, room) = squeeze_step(!(lk.ring && !lk.ring_percent && !lk.show_bar), squeezed, fits, || {
             // Should "fits as rings" and "fits as chosen" ever disagree, it changes at most once in
@@ -3221,7 +3229,7 @@ impl App {
             }
             let Some(&full) = self.full_w.get(&key) else { return false };
             // `shown` false: only a real answer lets it grow again.
-            self.spot_left(strip, bar, br, right, full, s, lay).is_some_and(|l| self.fits_at(bar, br, l, top, full, right, lay, false))
+            self.spot_left(strip, bar, br, right, full, s, lay).and_then(|l| self.fits_at(bar, br, l, top, full, right, lay, false)) == Some(true)
         });
         if now != squeezed {
             dbg_log(&format!("widget {key:X}: drawn as rings for lack of room: {now}"));
@@ -3235,7 +3243,7 @@ impl App {
                 let _ = PostMessageW(Some(self.main), WM_RESQUEEZE, WPARAM(0), LPARAM(0));
             }
         }
-        room
+        Some(room)
     }
 
     /// Horizontal taskbar: the devices side by side, `bar_h` high.
@@ -4144,15 +4152,6 @@ impl App {
         }
         if !self.fallback {
             self.paint();
-            // While copies on other monitors still wait for their place, place() shows it with them.
-            if !self.primary_hidden
-                && self.mirrors_ready
-                && !(self.strip_popup && unsafe { fullscreen_over(self.taskbar) || !IsWindowVisible(self.taskbar).as_bool() })
-            {
-                unsafe {
-                    let _ = ShowWindow(self.strip, SW_SHOWNOACTIVATE);
-                }
-            }
         }
         true
     }
@@ -4568,6 +4567,9 @@ impl App {
             }
             return pending;
         }
+        if pending {
+            return true;
+        }
         if self.leaving(strip) && unsafe { IsWindowVisible(strip).as_bool() } {
             // Room again while it was popping out: it turns around.
             self.start_pop(strip, false);
@@ -4673,7 +4675,7 @@ impl App {
     /// Places a copy just left of the secondary taskbar's clock (Windows 10 / ExplorerPatcher
     /// layout), or, when there is no clock window (Windows 11 draws it itself), just left of the
     /// first notification-area item that UI Automation reports (see tray_probe).
-    /// Returns true while the copy is hidden because its place is not known yet.
+    /// Returns true while waiting for a check of the copy's place or available room.
     fn place_mirror(&self, bar: HWND, strip: HWND) -> bool {
         let sensor = self.is_sensor(strip);
         // The sensors' widget says nothing about the devices' room.
@@ -4802,7 +4804,9 @@ impl App {
                 }
             }
             // Not enough room beside this taskbar's task buttons: rings, else hidden (see tick).
-            let room = self.room_or_squeeze(strip, bar, br, left, top, size.cx, right, s, &lay);
+            let Some(room) = self.room_or_squeeze(strip, bar, br, left, top, size.cx, right, s, &lay) else {
+                return true;
+            };
             if !sensor {
                 self.rooms.borrow_mut().insert(bar.0 as isize, room);
             }
@@ -5077,7 +5081,12 @@ impl App {
                 }
             }
             // Not enough room beside the task buttons: rings, else hidden here (see tick).
-            let room = dock.is_some() || self.room_or_squeeze(self.strip, self.taskbar, bar, left, top, self.mv.size.cx, right, self.scale(), &lay);
+            let room = if dock.is_some() {
+                Some(true)
+            } else {
+                self.room_or_squeeze(self.strip, self.taskbar, bar, left, top, self.mv.size.cx, right, self.scale(), &lay)
+            };
+            let Some(room) = room else { return };
             self.rooms.borrow_mut().insert(self.taskbar.0 as isize, room);
             if room {
                 self.no_room_since = None;
@@ -5284,7 +5293,10 @@ impl App {
                 }
             }
         }
-        self.history.prune(now);
+        if self.history_pruned.is_none_or(|last| last.elapsed().as_secs() >= 60) {
+            self.history.prune(now);
+            self.history_pruned = Some(Instant::now());
+        }
         self.finish_history_save();
         let live = dashboard_open();
         if live {
@@ -6260,7 +6272,7 @@ impl App {
     /// Left click on a DPI chip: the mouse switches to that stage.
     fn card_click(&mut self) {
         let Some(content) = self.card_anim.content.clone() else { return };
-        let Some((slot, _)) = self.card_dpi_slot(&content) else { return };
+        let Some((slot, value)) = self.card_dpi_slot(&content) else { return };
         let Some(d) = self.devices.get(&content.key) else { return };
         if d.status.dpi.as_ref().map(|s| s.active) == Some(slot) {
             return;
@@ -6272,7 +6284,7 @@ impl App {
         let key = content.key.clone();
         let main = self.main;
         batteryhub::window_results::spawn(main, WM_DPI_DONE, move || {
-            let dpi = batteryhub::drivers::razer::set_dpi_stage(vid, pid, slot);
+            let dpi = if vid == 0x046D { batteryhub::drivers::logitech::set_dpi(&key, value) } else { batteryhub::drivers::razer::set_dpi_stage(vid, pid, slot) };
             batteryhub::drivers::razer::BUSY.store(false, std::sync::atomic::Ordering::Relaxed);
             (key, dpi)
         });
@@ -7265,7 +7277,7 @@ impl App {
     /// Fresh readings for open dashboards (they show the live level and state).
     fn send_to_dashboards(&self) {
         if batteryhub::dashboard::any_open() {
-            batteryhub::dashboard::send_statuses(self.main, &self.dashboard_devices());
+            batteryhub::dashboard::send_statuses(self.main, self.dashboard_devices());
         }
     }
 
@@ -8601,7 +8613,7 @@ unsafe fn show_dpi_menu(owner: HWND) -> bool {
         let _ = AppendMenuW(menu, MF_STRING, ID_DPI_EDIT, &windows::core::HSTRING::from(tr("Modify DPI")));
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
-        let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, None, owner, None);
+        let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTBUTTON, pt.x, pt.y, None, owner, None);
         let _ = DestroyMenu(menu);
         cmd.0 as usize == ID_DPI_EDIT
     }
@@ -8933,6 +8945,8 @@ unsafe fn show_menu(from: Option<HWND>) {
                 icons.set(settings_menu, ID_ON_CHANGE as u32, false, ui::glyph::USB);
                 let _ = AppendMenuW(settings_menu, MF_STRING | check(pause_in_games()), ID_PAUSE_IN_GAMES, &windows::core::HSTRING::from(tr("Pause battery reads while a game is full screen")));
                 icons.set(settings_menu, ID_PAUSE_IN_GAMES as u32, false, ui::glyph::SILENT);
+                let _ = AppendMenuW(settings_menu, MF_STRING | check(batteryhub::drivers::razer::dpi_shown()), ID_MOUSE_DPI, &windows::core::HSTRING::from(tr("Mouse DPI on the hover card (Razer, Logitech)")));
+                icons.set(settings_menu, ID_MOUSE_DPI as u32, false, ui::glyph::TOUCH);
                 let _ = AppendMenuW(
                     settings_menu,
                     MF_STRING | check(ps_bluetooth()),
@@ -9071,7 +9085,7 @@ unsafe fn show_menu(from: Option<HWND>) {
             ui::set_menu_theme(owner, dark);
             // Drawn like Windows 11's own context menus (rows, icons, highlight, chevrons).
             let modern = ui::ModernMenu::apply(menu, &icons, owner, dark);
-            let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, None, owner, None);
+            let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, None, owner, None);
             // Whatever the mouse crossed while the menu was open does not open the card.
             with_app(|a| a.hide_tip());
             drop(modern);
@@ -9394,6 +9408,16 @@ unsafe fn show_menu(from: Option<HWND>) {
                     ON_CHANGE.store(on as u8, std::sync::atomic::Ordering::Relaxed);
                 }
                 ID_PAUSE_IN_GAMES => save_dword("PauseInGames", !pause_in_games() as u32),
+                ID_MOUSE_DPI => {
+                    let on = !batteryhub::drivers::razer::dpi_shown();
+                    save_dword(batteryhub::drivers::razer::DPI_VALUE, on as u32);
+                    with_app(|a| {
+                        if !on {
+                            a.devices.values_mut().for_each(|t| t.status.dpi = None);
+                        }
+                        a.start_poll();
+                    });
+                }
                 ID_PS_BLUETOOTH => {
                     save_dword(batteryhub::drivers::playstation::BT_FULL_VALUE, !ps_bluetooth() as u32);
                     with_app(|a| a.start_poll());
@@ -11048,6 +11072,21 @@ mod tests {
         let text = format!("2.2 {page}\n2.1 https://example.com/x\nnonsense\n");
         assert_eq!(parse_releases(&text), [("2.2".to_string(), page)]);
         assert!(parse_releases("").is_empty());
+    }
+
+    #[test]
+    fn monitor_choice_uses_stable_identity() {
+        let ids = [r"\\?\DISPLAY#AUO7EAD#4&123456#0&0#{monitor}".to_string(), r"\\?\DISPLAY#GSM5C7A#5&abcdef#0&0#{monitor}".to_string()];
+        assert_eq!(find_monitor(&ids, &ids[1]), Some(1));
+        // A MUX switch can change the instance part while the laptop panel keeps its model.
+        assert_eq!(find_monitor(&ids, r"\\?\DISPLAY#AUO7EAD#9&new-instance#0&0#{monitor}"), Some(0));
+        assert_eq!(find_monitor(&ids, r"\\?\DISPLAY#UNKNOWN#4&123456#0&0#{monitor}"), None);
+        assert_eq!(find_monitor(&ids, r"\\.\DISPLAY9"), None);
+
+        let fallback = [r"\\.\DISPLAY1".to_string(), r"\\.\DISPLAY2".to_string()];
+        assert_eq!(find_monitor(&fallback, r"\\.\DISPLAY2"), Some(1));
+        let twins = [ids[0].clone(), r"\\?\DISPLAY#AUO7EAD#8&another-panel#0&0#{monitor}".to_string()];
+        assert_eq!(find_monitor(&twins, r"\\?\DISPLAY#AUO7EAD#9&new-instance#0&0#{monitor}"), None);
     }
 
     #[test]
