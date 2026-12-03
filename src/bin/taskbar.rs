@@ -3160,27 +3160,32 @@ impl App {
         if self.use_tray_space && strip == self.strip { 4.0 } else { 8.0 }
     }
 
-    /// Whether the widget in `strip` fits at client `left`, `top` of `bar`, `w` wide.
+    /// Whether the widget fits at client `left`, `top` of `bar`, or is waiting for a room check.
     #[allow(clippy::too_many_arguments)]
-    fn fits_at(&self, bar: HWND, br: RECT, left: i32, top: i32, w: i32, right: i32, lay: &Layout, shown: bool) -> bool {
+    fn fits_at(&self, bar: HWND, br: RECT, left: i32, top: i32, w: i32, right: i32, lay: &Layout, shown: bool) -> Option<bool> {
         let mut x0 = POINT { x: left, y: top };
         unsafe {
             let _ = ClientToScreen(bar, &mut x0);
         }
         // Put there with the mouse: stays there.
+        if lay.side == SIDE_FREE {
+            return Some(true);
+        }
+        if x0.x + w > right {
+            return Some(false);
+        }
         let age = if lay.side != SIDE_RIGHT { ROOM_LEFT_AGE } else { ROOM_AGE };
-        lay.side == SIDE_FREE
-            || batteryhub::tray_probe::room(bar, br, x0.x, x0.x + w, self.main, WM_TRAY_PROBED, age, shown).is_none_or(|r| r) && x0.x + w <= right
+        batteryhub::tray_probe::room(bar, br, x0.x, x0.x + w, self.main, WM_TRAY_PROBED, age, shown)
     }
 
     /// Whether the widget in `strip` has room (see `fits_at`). One without room in the user's
     /// style is first drawn as rings; only when those don't fit either is there no room.
     #[allow(clippy::too_many_arguments)]
-    fn room_or_squeeze(&self, strip: HWND, bar: HWND, br: RECT, left: i32, top: i32, w: i32, right: i32, s: f32, lay: &Layout) -> bool {
+    fn room_or_squeeze(&self, strip: HWND, bar: HWND, br: RECT, left: i32, top: i32, w: i32, right: i32, s: f32, lay: &Layout) -> Option<bool> {
         let key = strip.0 as isize;
         let squeezed = self.squeezed.borrow().contains_key(&key);
         let shown = unsafe { IsWindowVisible(strip).as_bool() };
-        let fits = self.fits_at(bar, br, left, top, w, right, lay, shown);
+        let fits = self.fits_at(bar, br, left, top, w, right, lay, shown)?;
         let lk = self.look_for_bar(bar);
         let (now, room) = squeeze_step(!(lk.ring && !lk.ring_percent && !lk.show_bar), squeezed, fits, || {
             // Should "fits as rings" and "fits as chosen" ever disagree, it changes at most once in
@@ -3190,7 +3195,7 @@ impl App {
             }
             let Some(&full) = self.full_w.get(&key) else { return false };
             // `shown` false: only a real answer lets it grow again.
-            self.spot_left(strip, bar, br, right, full, s, lay).is_some_and(|l| self.fits_at(bar, br, l, top, full, right, lay, false))
+            self.spot_left(strip, bar, br, right, full, s, lay).and_then(|l| self.fits_at(bar, br, l, top, full, right, lay, false)) == Some(true)
         });
         if now != squeezed {
             dbg_log(&format!("widget {key:X}: drawn as rings for lack of room: {now}"));
@@ -3204,7 +3209,7 @@ impl App {
                 let _ = PostMessageW(Some(self.main), WM_RESQUEEZE, WPARAM(0), LPARAM(0));
             }
         }
-        room
+        Some(room)
     }
 
     /// Horizontal taskbar: the devices side by side, `bar_h` high.
@@ -4113,15 +4118,6 @@ impl App {
         }
         if !self.fallback {
             self.paint();
-            // While copies on other monitors still wait for their place, place() shows it with them.
-            if !self.primary_hidden
-                && self.mirrors_ready
-                && !(self.strip_popup && unsafe { fullscreen_over(self.taskbar) || !IsWindowVisible(self.taskbar).as_bool() })
-            {
-                unsafe {
-                    let _ = ShowWindow(self.strip, SW_SHOWNOACTIVATE);
-                }
-            }
         }
         true
     }
@@ -4537,6 +4533,9 @@ impl App {
             }
             return pending;
         }
+        if pending {
+            return true;
+        }
         if self.leaving(strip) && unsafe { IsWindowVisible(strip).as_bool() } {
             // Room again while it was popping out: it turns around.
             self.start_pop(strip, false);
@@ -4642,7 +4641,7 @@ impl App {
     /// Places a copy just left of the secondary taskbar's clock (Windows 10 / ExplorerPatcher
     /// layout), or, when there is no clock window (Windows 11 draws it itself), just left of the
     /// first notification-area item that UI Automation reports (see tray_probe).
-    /// Returns true while the copy is hidden because its place is not known yet.
+    /// Returns true while waiting for a check of the copy's place or available room.
     fn place_mirror(&self, bar: HWND, strip: HWND) -> bool {
         let sensor = self.is_sensor(strip);
         // The sensors' widget says nothing about the devices' room.
@@ -4771,7 +4770,9 @@ impl App {
                 }
             }
             // Not enough room beside this taskbar's task buttons: rings, else hidden (see tick).
-            let room = self.room_or_squeeze(strip, bar, br, left, top, size.cx, right, s, &lay);
+            let Some(room) = self.room_or_squeeze(strip, bar, br, left, top, size.cx, right, s, &lay) else {
+                return true;
+            };
             if !sensor {
                 self.rooms.borrow_mut().insert(bar.0 as isize, room);
             }
@@ -5046,7 +5047,12 @@ impl App {
                 }
             }
             // Not enough room beside the task buttons: rings, else hidden here (see tick).
-            let room = dock.is_some() || self.room_or_squeeze(self.strip, self.taskbar, bar, left, top, self.mv.size.cx, right, self.scale(), &lay);
+            let room = if dock.is_some() {
+                Some(true)
+            } else {
+                self.room_or_squeeze(self.strip, self.taskbar, bar, left, top, self.mv.size.cx, right, self.scale(), &lay)
+            };
+            let Some(room) = room else { return };
             self.rooms.borrow_mut().insert(self.taskbar.0 as isize, room);
             if room {
                 self.no_room_since = None;
