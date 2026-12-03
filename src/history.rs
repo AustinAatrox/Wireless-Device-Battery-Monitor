@@ -501,27 +501,27 @@ pub fn segments(pts: &[Point], from: u64, to: u64) -> Vec<Vec<Point>> {
 const FLAT_SECS: u64 = 3600;
 
 /// The line a chart draws for one stretch of `segments`: a smooth curve, not steps. It goes through
-/// the changes (of level or charging) and both ends of a long plateau, with the 1-2-1 average of
-/// the sensor charts over them; the first and the last reading keep their level.
+/// the changes (of level or charging), with the 1-2-1 average of the sensor charts. Both ends of
+/// a long plateau and the first and last reading keep their measured level.
 pub fn curve(seg: &[Point]) -> Vec<(Point, f64)> {
-    let same = |a: &Point, b: &Point| a.level == b.level && a.charging() == b.charging();
-    let mut knots: Vec<Point> = Vec::new();
-    let mut since = 0;
-    for (i, p) in seg.iter().enumerate() {
-        let changed = i == 0 || !same(p, &seg[i - 1]);
-        if changed {
-            since = p.t;
-        }
-        let plateau_ends = seg.get(i + 1).is_none_or(|n| !same(p, n));
-        if changed || i + 1 == seg.len() || (plateau_ends && p.t.saturating_sub(since) > FLAT_SECS) {
-            knots.push(*p);
+    let mut runs = seg.chunk_by(|a, b| a.level == b.level && a.charging() == b.charging()).peekable();
+    let mut knots = Vec::new();
+    while let Some(run) = runs.next() {
+        let first = run[0];
+        let last = run[run.len() - 1];
+        let flat = last.t.saturating_sub(first.t) >= FLAT_SECS;
+        knots.push((first, flat));
+        if run.len() > 1 && (flat || runs.peek().is_none()) {
+            knots.push((last, flat));
         }
     }
-    let at = |i: usize| f64::from(knots[i].level);
-    (0..knots.len())
-        .map(|i| {
-            let y = if i == 0 || i + 1 == knots.len() { at(i) } else { (at(i - 1) + 2.0 * at(i) + at(i + 1)) / 4.0 };
-            (knots[i], y)
+    let at = |i: usize| f64::from(knots[i].0.level);
+    knots
+        .iter()
+        .enumerate()
+        .map(|(i, &(p, flat))| {
+            let y = if flat || i == 0 || i + 1 == knots.len() { at(i) } else { (at(i - 1) + 2.0 * at(i) + at(i + 1)) / 4.0 };
+            (p, y)
         })
         .collect()
 }
@@ -554,6 +554,21 @@ mod tests {
         assert_eq!(line.iter().map(|(p, _)| p.t).collect::<Vec<_>>(), [0, 20_000, 20_600]);
         assert!(curve(&[]).is_empty());
         assert_eq!(curve(&[p(5, 40)]), [(p(5, 40), 40.0)]);
+    }
+
+    #[test]
+    fn smoothing_preserves_the_measured_level_through_a_long_plateau() {
+        let p = |t, level| Point { t, level, flags: 0 };
+        for duration in [FLAT_SECS, 2 * FLAT_SECS] {
+            let end = 600 + duration;
+            let mut pts = vec![p(0, 90)];
+            pts.extend((600..=end).step_by(600).map(|t| p(t, 80)));
+            pts.push(p(end + 600, 60));
+            let line = curve(&pts);
+            for t in [600, 600 + duration / 2, end] {
+                assert_eq!(curve_at(&line, t), Some(80.0));
+            }
+        }
     }
 
     const GAP: u64 = 16 * 60;

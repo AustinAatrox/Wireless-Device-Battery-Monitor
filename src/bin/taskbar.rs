@@ -4511,9 +4511,9 @@ impl App {
             "main" => (Vec::new(), false),
             id => {
                 let ids: Vec<String> = others.iter().map(|b| monitor_id(*b)).collect();
-                match find_monitor(&ids, id) {
-                    Some(i) => (vec![others[i]], true),
-                    None => (Vec::new(), false), // that monitor is not connected: main taskbar meanwhile
+                match find_monitor(&monitor_id(self.taskbar), &ids, id) {
+                    Some(SelectedMonitor::Other(i)) => (vec![others[i]], true),
+                    Some(SelectedMonitor::Main) | None => (Vec::new(), false),
                 }
             }
         }
@@ -8445,19 +8445,28 @@ fn monitor_model(id: &str) -> &str {
     id[a..].find('#').map(|b| &id[a..a + b]).unwrap_or("")
 }
 
-/// Index of the chosen monitor among `ids`, or None when it is not connected. A saved id that
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SelectedMonitor {
+    Main,
+    Other(usize),
+}
+
+/// The chosen monitor, or None when it is not connected. A saved id that
 /// matches none exactly still matches the only connected monitor of the same model (a laptop
 /// panel's id changes when a MUX switch moves it to the other GPU).
-fn find_monitor(ids: &[String], choice: &str) -> Option<usize> {
-    if let Some(i) = ids.iter().position(|i| i == choice) {
-        return Some(i);
+fn find_monitor(primary: &str, others: &[String], choice: &str) -> Option<SelectedMonitor> {
+    let monitors = std::iter::once((SelectedMonitor::Main, primary))
+        .chain(others.iter().enumerate().map(|(i, id)| (SelectedMonitor::Other(i), id.as_str())));
+    if let Some((monitor, _)) = monitors.clone().find(|(_, id)| *id == choice) {
+        return Some(monitor);
     }
     let model = monitor_model(choice);
     if model.is_empty() {
         return None;
     }
-    let same: Vec<usize> = (0..ids.len()).filter(|&i| monitor_model(&ids[i]) == model).collect();
-    (same.len() == 1).then(|| same[0])
+    let mut same = monitors.filter(|(_, id)| monitor_model(id) == model);
+    let (monitor, _) = same.next()?;
+    same.next().is_none().then_some(monitor)
 }
 
 /// A strip window created by this process (a handle that outlived Explorer may have been reused by
@@ -8668,7 +8677,7 @@ unsafe fn show_menu(from: Option<HWND>) {
         // One menu at a time. While it is up, `MENU_OPEN` also keeps the widget from popping out
         // (see `place`): a second right-click here would nest menus and leave the flag out of sync.
         let Some(guard) = MenuGuard::enter() else { return };
-        let (main, devices, renamed, hidden, vertical, units) = with_app(|a| {
+        let (main, taskbar, devices, renamed, hidden, vertical, units) = with_app(|a| {
             a.hide_tip();
             a.menu_on = from.filter(|h| a.view(*h).is_some()).unwrap_or(a.strip);
             let renamed: HashSet<String> = a.names.keys().cloned().collect();
@@ -8682,7 +8691,7 @@ unsafe fn show_menu(from: Option<HWND>) {
                 sensors.sort_by_key(|s| order.iter().position(|k| *k == s.key).unwrap_or(usize::MAX));
                 devices.extend(sensors);
             }
-            (a.main, devices, renamed, look.hidden, a.vertical, a.temperature_unit)
+            (a.main, a.taskbar, devices, renamed, look.hidden, a.vertical, a.temperature_unit)
         })
         .unwrap_or_default();
         // Known connections that are off now: they can be joined too (#818).
@@ -8909,7 +8918,11 @@ unsafe fn show_menu(from: Option<HWND>) {
                     let checked = match choice.as_str() {
                         "all" => ID_MONITOR_ALL,
                         "main" => ID_MONITOR_MAIN,
-                        id => find_monitor(&ids, id).map(|i| ID_MONITOR_FIRST + i).unwrap_or(ID_MONITOR_GONE),
+                        id => match find_monitor(&monitor_id(taskbar), &ids, id) {
+                            Some(SelectedMonitor::Main) => ID_MONITOR_MAIN,
+                            Some(SelectedMonitor::Other(i)) => ID_MONITOR_FIRST + i,
+                            None => ID_MONITOR_GONE,
+                        },
                     };
                     for (i, (_, label)) in others.iter().enumerate() {
                         let _ = AppendMenuW(sub, MF_STRING, ID_MONITOR_FIRST + i, &windows::core::HSTRING::from(trf("{monitor} only", &[("monitor", label)])));
@@ -11141,16 +11154,29 @@ mod tests {
     #[test]
     fn monitor_choice_uses_stable_identity() {
         let ids = [r"\\?\DISPLAY#AUO7EAD#4&123456#0&0#{monitor}".to_string(), r"\\?\DISPLAY#GSM5C7A#5&abcdef#0&0#{monitor}".to_string()];
-        assert_eq!(find_monitor(&ids, &ids[1]), Some(1));
+        let primary = r"\\.\DISPLAY1";
+        assert_eq!(find_monitor(primary, &ids, &ids[1]), Some(SelectedMonitor::Other(1)));
         // A MUX switch can change the instance part while the laptop panel keeps its model.
-        assert_eq!(find_monitor(&ids, r"\\?\DISPLAY#AUO7EAD#9&new-instance#0&0#{monitor}"), Some(0));
-        assert_eq!(find_monitor(&ids, r"\\?\DISPLAY#UNKNOWN#4&123456#0&0#{monitor}"), None);
-        assert_eq!(find_monitor(&ids, r"\\.\DISPLAY9"), None);
+        assert_eq!(find_monitor(primary, &ids, r"\\?\DISPLAY#AUO7EAD#9&new-instance#0&0#{monitor}"), Some(SelectedMonitor::Other(0)));
+        assert_eq!(find_monitor(primary, &ids, r"\\?\DISPLAY#UNKNOWN#4&123456#0&0#{monitor}"), None);
+        assert_eq!(find_monitor(primary, &ids, r"\\.\DISPLAY9"), None);
 
-        let fallback = [r"\\.\DISPLAY1".to_string(), r"\\.\DISPLAY2".to_string()];
-        assert_eq!(find_monitor(&fallback, r"\\.\DISPLAY2"), Some(1));
+        let fallback = [r"\\.\DISPLAY2".to_string()];
+        assert_eq!(find_monitor(primary, &fallback, r"\\.\DISPLAY2"), Some(SelectedMonitor::Other(0)));
         let twins = [ids[0].clone(), r"\\?\DISPLAY#AUO7EAD#8&another-panel#0&0#{monitor}".to_string()];
-        assert_eq!(find_monitor(&twins, r"\\?\DISPLAY#AUO7EAD#9&new-instance#0&0#{monitor}"), None);
+        assert_eq!(find_monitor(primary, &twins, r"\\?\DISPLAY#AUO7EAD#9&new-instance#0&0#{monitor}"), None);
+    }
+
+    #[test]
+    fn monitor_choice_follows_the_selected_display_when_it_becomes_primary() {
+        let selected = r"\\?\DISPLAY#AUO7EAD#1&panel#{monitor}";
+        let twin = r"\\?\DISPLAY#AUO7EAD#2&panel#{monitor}".to_string();
+        let stale = r"\\?\DISPLAY#AUO7EAD#old&panel#{monitor}";
+        let others = [twin];
+        assert_eq!(find_monitor(selected, &others, selected), Some(SelectedMonitor::Main));
+        assert_eq!(find_monitor(selected, &others, &others[0]), Some(SelectedMonitor::Other(0)));
+        assert_eq!(find_monitor(selected, &others, stale), None);
+        assert_eq!(find_monitor(selected, &[], stale), Some(SelectedMonitor::Main));
     }
 
     #[test]
