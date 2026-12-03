@@ -755,6 +755,8 @@ struct App {
     /// The latest sensor readings and their separate histories. Temperatures stay in °C.
     sensors: Vec<Sensor>,
     sensor_log: HashMap<String, VecDeque<i32>>,
+    /// The network sensor's last five minutes: (down, up) bytes a second.
+    net_log: VecDeque<(u64, u64)>,
     /// Counts the readings: an open sensor card is drawn again for each.
     sensor_seq: u64,
     /// Levels sliding to a new value: the digits (device -> text) and the rings (device -> share).
@@ -1971,23 +1973,71 @@ fn captioned(icon: &Mask, text: &Mask) -> Mask {
     Mask { w, h, a }
 }
 
-/// The network sensor's two speeds in two lines, right-aligned in a width that stays put while the
-/// figures change. A vertical taskbar is narrow: "↓ 1.2 MB/s" becomes "↓1.2M".
-fn speed_mask(reading: &str, vertical: bool, font: HFONT, light: bool) -> Mask {
-    let short = |t: &str| if vertical { t.replace(' ', "").replace("B/s", "") } else { t.to_string() };
-    let room = mask(&short("\u{2193} 888 MB/s"), font, light).w;
-    let line = |t: &str| {
-        let m = mask(&short(t), font, light);
-        let (w, h) = (m.w.max(room), mask(&short("\u{2193} 8 KB/s"), font, light).h.max(m.h));
-        let mut a = vec![0u8; (w * h) as usize];
-        for y in 0..m.h {
-            let to = (y * w + w - m.w) as usize;
-            a[to..to + m.w as usize].copy_from_slice(&m.a[(y * m.w) as usize..((y + 1) * m.w) as usize]);
-        }
-        Mask { w, h, a }
-    };
+/// The two values of a reading ("↓ 1.2M/s  ↑ 300K/s"), the arrows removed.
+fn speed_values(reading: &str) -> (&str, &str) {
     let (down, up) = reading.split_once(batteryhub::sysmon::SPEED_GAP).unwrap_or((reading, ""));
-    stack_masks(&line(down), &line(up), 2)
+    (speed_value(down), speed_value(up))
+}
+
+fn speed_value(text: &str) -> &str {
+    text.trim_start_matches(['\u{2193}', '\u{2191}', ' ']).trim()
+}
+
+/// One speed behind its own drawn arrow, the value right-aligned in `room` so the strip stays put
+/// while the figures change.
+fn speed_row(value: &str, up: bool, icon_px: i32, text_font: HFONT, light: bool, room: i32) -> Mask {
+    let icon = Mask { w: icon_px, h: icon_px, a: batteryhub::sysmon::arrow(up, icon_px) };
+    let text = mask(value, text_font, light);
+    let (gap, value_w) = (1, room.max(text.w));
+    let (w, h) = (icon.w + gap + value_w, icon.h.max(text.h));
+    let mut a = vec![0u8; (w * h) as usize];
+    for (m, x0) in [(&icon, 0), (&text, icon.w + gap)] {
+        let y0 = (h - m.h) / 2;
+        for y in 0..m.h {
+            let at = ((y0 + y) * w + x0) as usize;
+            a[at..at + m.w as usize].copy_from_slice(&m.a[(y * m.w) as usize..((y + 1) * m.w) as usize]);
+        }
+    }
+    Mask { w, h, a }
+}
+
+/// Two masks next to each other, centred vertically.
+fn side_by_side(left: &Mask, right: &Mask, gap: i32) -> Mask {
+    let (w, h) = (left.w + gap + right.w, left.h.max(right.h));
+    let mut a = vec![0u8; (w * h) as usize];
+    for (m, x0) in [(left, 0), (right, left.w + gap)] {
+        let y0 = (h - m.h) / 2;
+        for y in 0..m.h {
+            let at = ((y0 + y) * w + x0) as usize;
+            a[at..at + m.w as usize].copy_from_slice(&m.a[(y * m.w) as usize..((y + 1) * m.w) as usize]);
+        }
+    }
+    Mask { w, h, a }
+}
+
+/// A 1-2-1 moving average over three samples, with the ends clamped to their neighbour. The
+/// charts draw this instead of the raw readings so spikes stay readable; summaries keep the
+/// original values.
+fn smooth3<T>(values: &[T]) -> Vec<T>
+where
+    T: Copy + From<u8> + core::ops::Add<Output = T> + core::ops::Div<Output = T>,
+{
+    if values.is_empty() {
+        return Vec::new();
+    }
+    (0..values.len())
+        .map(|i| (values[i.saturating_sub(1)] + values[i] + values[i] + values[(i + 1).min(values.len() - 1)]) / T::from(4))
+        .collect()
+}
+
+/// The network sensor's two speeds, each behind its own drawn arrow: on one line, or one over the
+/// other on a narrow (vertical) taskbar. Every part keeps a fixed place and width (room for three
+/// digits and the unit), so changing speeds never move the strip or its neighbours.
+fn speed_mask(reading: &str, vertical: bool, icon_px: i32, text_font: HFONT, light: bool) -> Mask {
+    let (down, up) = speed_values(reading);
+    let room = mask("888M/s", text_font, light).w;
+    let (down, up) = (speed_row(down, false, icon_px, text_font, light, room), speed_row(up, true, icon_px, text_font, light, room));
+    if vertical { stack_masks(&down, &up, 2) } else { side_by_side(&down, &up, 10) }
 }
 
 /// The icon of a temperature on its own: a thermometer over "CPU" or "GPU", so the two are told
@@ -2894,11 +2944,9 @@ impl App {
                 continue;
             }
             if d.kind == DeviceKind::Network {
-                // Two speeds, one over the other; there is no level, so no ring or bar either.
-                let mut icon = Piece::new(Some(i), device_icon(d, icons, light), own, alpha, px(5.0));
-                icon.glow = glow;
-                pieces.push(icon);
-                pieces.push(Piece::new(Some(i), speed_mask(&d.level_text, vertical, text, light), fg, alpha, 0));
+                // Each speed has its own arrow; there is no shared kind icon and no level.
+                let n = mask(&DeviceKind::Mouse.glyph().to_string(), icons, light).h.max(8);
+                pieces.push(Piece::new(Some(i), speed_mask(&d.level_text, vertical, n, text, light), fg, alpha, 0));
                 continue;
             }
             if self.ring && d.percent < 0 && let Some(celsius) = d.temp {
@@ -5430,16 +5478,6 @@ impl App {
             cv.draw(&temperature, reading_x, y, color, 255);
         }
         y += px(40.0);
-        if d.kind == DeviceKind::Network {
-            // The speeds as they are now: their scale changes too much for a chart of percents.
-            for text in d.level_text.split(batteryhub::sysmon::SPEED_GAP) {
-                cv.draw(&mask(text, big_f, light), pad, y - px(40.0), fg, 255);
-                y += px(34.0);
-            }
-            let h = (y - px(40.0) + pad).clamp(1, tall);
-            cv.px.truncate((w * h) as usize);
-            return (w, h, cv.px);
-        }
         if let Some((used, total)) = self.sensors.iter().find(|x| x.status.key == d.key).and_then(|x| x.memory) {
             let gb = |bytes: u64| format!("{} GB", batteryhub::i18n::decimal(bytes as f64 / (1u64 << 30) as f64, 1));
             for text in [
@@ -5491,10 +5529,11 @@ impl App {
             }
             // Newest at the right end; a full log spans the width.
             let at_x = |i: usize| x1 - (x1 - x0) * (log.len() - 1 - i) as i32 / (batteryhub::sysmon::LOG_LEN as i32 - 1);
+            let values: Vec<i32> = log.iter().copied().collect();
+            let smooth = smooth3(&values);
             let lw = px(2.0).max(1);
-            for (i, (&a, &b)) in log.iter().zip(log.iter().skip(1)).enumerate() {
-                cv.line(at_x(i), at_y(a), at_x(i + 1), at_y(a), lw, line_c);
-                cv.line(at_x(i + 1), at_y(a), at_x(i + 1), at_y(b), lw, line_c);
+            for (i, (&a, &b)) in smooth.iter().zip(smooth.iter().skip(1)).enumerate() {
+                cv.line(at_x(i), at_y(a), at_x(i + 1), at_y(b), lw, line_c);
             }
             let summary_y = top + chart_h + px(10.0);
             if let Some(&max) = log.iter().max() {
@@ -5524,13 +5563,98 @@ impl App {
         (w, h, cv.px)
     }
 
+    /// The network card: both speeds on one line and a five-minute curve per direction. Its
+    /// readings are bytes per second instead of percent or degrees, so it keeps its own layout.
+    fn render_network_card(&mut self, d: &DeviceStatus) -> (i32, i32, Vec<u32>) {
+        let s = self.scale();
+        let px = |v: f32| (v * s).round() as i32;
+        let light = self.light;
+        let fg = if light { rgb(0, 0, 0) } else { rgb(255, 255, 255) };
+        let dim = if light { rgb(96, 96, 96) } else { rgb(170, 170, 170) };
+        let grid = if light { rgb(200, 200, 200) } else { rgb(84, 84, 84) };
+        let line_c = if light { rgb(0, 95, 184) } else { rgb(96, 205, 255) };
+        let Some(f) = self.fonts.as_ref() else { return (1, 1, vec![0]) };
+        let (icon_f, name_f, big_f, small_f) = (f.card_icon, f.card_name, f.card_big, f.card_small);
+        let (w, pad) = (px(300.0), px(16.0));
+        let tall = px(320.0);
+        let mut cv = Canvas { w, h: tall, px: vec![0; (w * tall) as usize] };
+        let mut y = pad;
+        let glyph = device_icon(d, icon_f, light);
+        cv.draw(&glyph, pad, y + px(2.0), fg, 255);
+        cv.draw(&mask(&d.name, name_f, light), pad + px(26.0), y, fg, 255);
+        y += px(34.0);
+        // Both speeds on one line, each behind its own drawn arrow.
+        let (down, up) = speed_values(&d.level_text);
+        let n = mask(&DeviceKind::Mouse.glyph().to_string(), icon_f, light).h.max(8);
+        let mut x = pad;
+        for (value, is_up) in [(down, false), (up, true)] {
+            let icon = Mask { w: n, h: n, a: batteryhub::sysmon::arrow(is_up, n) };
+            let text = mask(value, big_f, light);
+            cv.draw(&icon, x, y + (text.h - icon.h) / 2, fg, 255);
+            x += icon.w + px(5.0);
+            cv.draw(&text, x, y, fg, 255);
+            x += text.w + px(14.0);
+        }
+        y += px(44.0);
+        cv.draw(&mask(&tr("Last 5 minutes"), small_f, light), pad, y, dim, 255);
+        y += px(22.0);
+        // Download and upload each get their own curve; the arrow names it.
+        let (down, up): (Vec<u64>, Vec<u64>) = self.net_log.iter().copied().unzip();
+        let up_c = if light { rgb(0, 128, 64) } else { rgb(96, 220, 140) };
+        let mut rate_chart = |top: i32, series: &[u64], color: COLORREF, is_up: bool| -> i32 {
+            let max = series.iter().copied().max().unwrap_or(0).max(1024);
+            let levels = [0, max / 2, max];
+            let labels: Vec<Mask> = levels.iter().map(|&v| mask(&batteryhub::sysmon::speed_text(v), small_f, light)).collect();
+            let label_w = labels.iter().map(|m| m.w).max().unwrap_or(0);
+            let (x0, x1) = (pad, w - pad - label_w - px(8.0));
+            let chart_h = px(56.0);
+            let at_y = |v: u64| top + chart_h - (chart_h as f64 * v as f64 / max as f64).round() as i32;
+            for (i, &level) in levels.iter().enumerate() {
+                let ly = at_y(level);
+                cv.line(x0, ly, x1, ly, 1, grid);
+                cv.draw(&labels[i], w - pad - labels[i].w, ly - labels[i].h / 2, dim, 255);
+            }
+            let at_x = |i: usize| x1 - (x1 - x0) * (series.len() - 1 - i) as i32 / (batteryhub::sysmon::LOG_LEN as i32 - 1);
+            // A light 1-2-1 average: network rates are spiky.
+            let smooth = smooth3(series);
+            let lw = px(2.0).max(1);
+            for (i, (&a, &b)) in smooth.iter().zip(smooth.iter().skip(1)).enumerate() {
+                cv.line(at_x(i), at_y(a), at_x(i + 1), at_y(b), lw, color);
+            }
+            let summary_y = top + chart_h + px(10.0);
+            // The arrow names the curve on the summary line, so it needs no heading of its own.
+            let n = px(13.0);
+            let icon = Mask { w: n, h: n, a: batteryhub::sysmon::arrow(is_up, n) };
+            if let Some(&peak) = series.iter().max() {
+                let avg = series.iter().sum::<u64>() / series.len().max(1) as u64;
+                let text = trf("Average {level} · highest {max}", &[("level", &batteryhub::sysmon::speed_text(avg)), ("max", &batteryhub::sysmon::speed_text(peak))]);
+                let label = mask(&text, small_f, light);
+                cv.draw(&icon, pad, summary_y + (label.h - n).max(0) / 2, color, 255);
+                cv.draw(&label, pad + n + px(4.0), summary_y, dim, 255);
+            } else {
+                cv.draw(&icon, pad, summary_y, color, 255);
+            }
+            summary_y + px(14.0)
+        };
+        y = rate_chart(y, &down, line_c, false);
+        y += px(10.0);
+        y = rate_chart(y, &up, up_c, true);
+        let h = (y + pad).clamp(1, tall);
+        cv.px.truncate((w * h) as usize);
+        (w, h, cv.px)
+    }
+
     /// Draws the content of the card for one device (name, level, bar, connection, last 24
     /// hours) on a transparent canvas; the rounded background is drawn per frame, so it can
     /// glide and stretch from one device's card to the next.
     fn render_card(&mut self, d: &DeviceStatus, now: u64, age: Option<&str>) -> (i32, i32, Vec<u32>) {
         self.ensure_fonts();
         if d.is_system() {
-            return self.render_sensor_card(d);
+            return if d.kind == DeviceKind::Network {
+                self.render_network_card(d)
+            } else {
+                self.render_sensor_card(d)
+            };
         }
         let s = self.scale();
         let px = |v: f32| (v * s).round() as i32;
@@ -7564,6 +7688,14 @@ impl App {
                 log.pop_front();
             }
             log.push_back(s.status.temp.unwrap_or(s.status.percent));
+        }
+        if let Some((down, up)) = fresh.iter().find(|s| s.status.kind == DeviceKind::Network).and_then(|s| s.net) {
+            if self.net_log.len() >= batteryhub::sysmon::LOG_LEN {
+                self.net_log.pop_front();
+            }
+            self.net_log.push_back((down, up));
+        } else {
+            self.net_log.clear();
         }
         self.sensors = fresh;
         self.sensor_seq += 1;
@@ -10987,6 +11119,13 @@ mod tests {
         app.overflow_notice_shown = true;
         app.short_ticks.insert(2, ROOM_SAID_TICKS - 1);
         assert_eq!(app.overflow_notice_due(&[1, 2]), None);
+    }
+
+    #[test]
+    fn smooth3_averages_three_neighbours_and_keeps_the_ends() {
+        assert_eq!(smooth3(&[0u64, 100, 0]), [25, 50, 25]);
+        assert_eq!(smooth3(&[0i32, -8, 0]), [-2, -4, -2]);
+        assert!(smooth3::<u64>(&[]).is_empty());
     }
 
     #[test]
