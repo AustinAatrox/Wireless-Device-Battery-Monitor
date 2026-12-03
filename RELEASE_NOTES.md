@@ -1,4 +1,4 @@
-# BatteryHub v2.4 (Rust)
+# BatteryHub v2.5 (Rust)
 
 An ultra-lightweight Rust implementation of BatteryHub for Windows, a recode of [krisgfx9/Wireless-Device-Battery-Monitor](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor). All credit for the original idea, look and device protocols goes to the original project.
 
@@ -6,10 +6,34 @@ An ultra-lightweight Rust implementation of BatteryHub for Windows, a recode of 
 
 | File | |
 |---|---|
-| `BatteryHub-Taskbar-Setup-v2.4.exe` | Setup: Install / Update / Uninstall |
+| `BatteryHub-Taskbar-Setup-v2.5.exe` | Setup: Install / Update / Uninstall |
 | `SHA256SUMS.txt` | Checksum |
 
 Already installed? Use *Check for updates...* in the right-click menu (v1.1 and later), or run the new setup and click **Update**. Your settings and autostart choice are kept.
+
+## New in v2.5
+
+### Added
+
+- **Network speed redesigned:** download and upload share one line, each behind its own arrow, with fixed widths so the widget no longer jumps; the hover card shows a curve for each over the last five minutes, by [zhixia11](https://github.com/zhixia11) (#1099).
+- **Smooth charts:** device battery charts (hover card and dashboard) and the sensor charts are curves instead of steps.
+- **Logitech mouse DPI on the hover card**, like Razer's; *Settings* → *Mouse DPI on the hover card* turns DPI off.
+- **More devices**, many of them not tried on hardware here. The full list with ids is in the README.
+  - **Mice:** G-Wolves WARG 8K ([JiaL12](https://github.com/JiaL12), #1075), WAIZOWL OGM PRO V2 ([KimberlyWay](https://github.com/KimberlyWay), #1092), JZ M5 `362D:D107` / `D108` (#1001), Alienware AW610M (#1069), Xiaomi Gaming Mouse 2 on its receiver and cable (#1080), DAREU A950 PRO (#1027), Rapoo `24AE:1460` (#1078), Pulsar LINK 2 `3710:5504`, ENDORFY LIV, HATOR Quasar 3UL.
+  - **Keyboards:** SteelSeries Apex Pro Mini Wireless (#146), ROG Strix Morph 96 Wireless (#1094), WOBKEY Rainy75 (#1056), MCHOSE G98 V3 (#996), VXE V75X, CHERRY MX 8.2 Xaga.
+  - **Headsets and more:** Bang & Olufsen Beoplay Portal ([Jaredtf99](https://github.com/Jaredtf99), #1063), MCHOSE V9 Turbo ([seanluo-dev](https://github.com/seanluo-dev), #1055), Logitech G522 on its cable, HyperX Cloud MIX 2 (#791) and Instant Pair receivers (#1036), ROG Delta II Phantom Blade Zero (#252), Ulanzi Vibe Key.
+
+### Fixed
+
+- **CPU temperature disappeared after a restart.** If you used it in v2.4, BatteryHub asks once to set up its helper again.
+- **GPU temperature on AMD cards**, by [zhixia11](https://github.com/zhixia11) (#1091).
+- **Full taskbar:** the widget checks that the rings fit before drawing them ([DyAvr](https://github.com/DyAvr), #1097), a pending check no longer clears an overlap ([LanRenLan](https://github.com/LanRenLan), #1076), and the "not enough room" notification is shown only the first time ([DyAvr](https://github.com/DyAvr), #1098).
+- Widget menu items are chosen with the left button only, by [huantuoshen-prog](https://github.com/huantuoshen-prog) (#1068).
+- Dashboard device buttons are aligned and fit their names; a false GameSir Cyclone 2 entry is gone ([denwir](https://github.com/denwir), #1058).
+- **Two identical Xbox pads** show as two entries (#1083).
+- Delux M800 shows "Charging" instead of a wrong level while charging ([phfl0327](https://github.com/phfl0327), #1093), and the Rapoo VT9 PRO's charging state is read from its receiver ([zhixia11](https://github.com/zhixia11)).
+- Newer MCHOSE mice can sleep: their receivers are left alone while the PC is idle ([3nrgcw](https://github.com/3nrgcw), #954).
+- Less work on the interface thread, history is kept after the clock is set back, and setup checks the version it carries ([denwir](https://github.com/denwir), #959, #957, #951).
 
 ## New in v2.4
 

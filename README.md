@@ -1,6 +1,6 @@
 <p align="center"><img src="res/batteryhub.png" width="112" alt="BatteryHub icon"></p>
 
-<h1 align="center">BatteryHub v2.4</h1>
+<h1 align="center">BatteryHub v2.5</h1>
 
 <p align="center">
 <b>An ultra-lightweight Rust implementation of BatteryHub for Windows.</b><br>
@@ -53,7 +53,7 @@ in <b>under 1 MB of RAM</b> and under half a second of CPU time a minute.
 
 ## Download
 
-Get **`BatteryHub-Taskbar-Setup-v2.4.exe`** from the [**latest release**](../../releases/latest), run it and click **Install**.
+Get **`BatteryHub-Taskbar-Setup-v2.5.exe`** from the [**latest release**](../../releases/latest), run it and click **Install**.
 
 - No administrator rights needed (per-user install).
 - Already installed? Use *Check for updates...* in the right-click menu, or run the new setup and click **Update**.
@@ -780,6 +780,14 @@ BatteryHub is not made by one person alone. Thank you to everyone who helped!
 - **[@Develer12](https://github.com/Develer12)**: the Xbox Wireless Headset capture (#721).
 - **[@1285644220](https://github.com/1285644220)**: found why Rapoo VT3 Max was hidden on battery (#424).
 - **[@caster11-arc](https://github.com/caster11-arc)**: the ATK A9 Air+ report with its protocol (#940).
+- **[@Jaredtf99](https://github.com/Jaredtf99)**: Bang & Olufsen Beoplay Portal (#1063).
+- **[@JiaL12](https://github.com/JiaL12)**: G-Wolves WARG 8K (#1075).
+- **[@seanluo-dev](https://github.com/seanluo-dev)**: MCHOSE V9 Turbo (#1055).
+- **[@KimberlyWay](https://github.com/KimberlyWay)**: WAIZOWL OGM PRO V2, checked on hardware (#1092).
+- **[@phfl0327](https://github.com/phfl0327)**: Delux M800, checked on hardware (#1093).
+- **[@3nrgcw](https://github.com/3nrgcw)**: newer MCHOSE receivers left alone while the PC is idle (#1087).
+- **[@LanRenLan](https://github.com/LanRenLan)**: taskbar overlap checks (#1076).
+- **[@fadeinflames](https://github.com/fadeinflames)**: monitor selection (#944, #961).
 - **[@ferloom](https://github.com/ferloom)**: author and maintainer.
 - **Claude (AI, by Anthropic)**: writes much of the code together with ferloom: drivers, the taskbar strip, the dashboard and the setup.
 - **Daniel Gutschalk**: ROCCAT Syn Max Air headset driver.
