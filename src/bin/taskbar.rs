@@ -293,11 +293,10 @@ const DBT_DEVICEREMOVECOMPLETE: usize = 0x8004;
 const FALLBACK_AFTER_TICKS: u32 = 3;
 /// Ticks with room again before the notification-area icons go back to the widget.
 const CROWDED_CONFIRM_TICKS: u32 = 3;
-/// Ticks without room before the widget gives way to notification-area icons: Windows' own tray
-/// indicators come and go for several seconds, which must not switch modes and back (#609).
-const CROWDED_ENTER_TICKS: u32 = 15;
+/// Ticks without room before switching to notification-area icons, to debounce brief overlaps (#609).
+const CROWDED_ENTER_TICKS: u32 = 3;
 /// A shown widget without room stays that long (following the notification area) before it hides.
-const NO_ROOM_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+const NO_ROOM_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 /// Seconds without room before a notification says so: Windows' own indicators (microphone,
 /// location) take the space for a short while.
 const ROOM_SAID_TICKS: u32 = 30;
@@ -847,6 +846,8 @@ struct DevLook {
 /// main one's pixels came out at the wrong scale on a monitor with other scaling).
 #[derive(Default)]
 struct View {
+    items: Vec<Item>,
+    ring_width: Option<i32>,
     /// The last render (premultiplied), and the same on the hover plate.
     px: Vec<u32>,
     lit: Vec<u32>,
@@ -2392,7 +2393,7 @@ impl App {
         let mut mv = std::mem::take(&mut self.mv);
         let before = mv.size;
         let list = self.widget_items(&items, &self.hidden);
-        self.render(&mut mv, &list, target, self.strip);
+        self.render(&mut mv, list, target, self.strip);
         let resized = before != mv.size;
         self.mv = mv;
         if !self.popping(self.strip) {
@@ -2420,11 +2421,11 @@ impl App {
                 settings::apply_order(&mut order, &lay.order);
                 let mut list = self.widget_items(&items, &lay.look.hidden);
                 list.sort_by_key(|it| order.iter().position(|k| *k == it.key).unwrap_or(usize::MAX));
-                self.with_look(&lay.look, |a| a.render(&mut v, &list, target, strip));
+                self.with_look(&lay.look, |a| a.render(&mut v, list, target, strip));
             } else {
                 v.lay = None;
                 let list = self.widget_items(&items, &self.hidden);
-                self.render(&mut v, &list, target, strip);
+                self.render(&mut v, list, target, strip);
             }
             let resized = before != v.size;
             self.views.insert(key, v);
@@ -2508,7 +2509,7 @@ impl App {
                 let mut target = self.bar_target(bar);
                 target.shift_y = self.sensor_layout(bar).offset_y as f32;
                 let look = self.look_for_bar(bar);
-                self.with_look(&look, |a| a.render(&mut v, &items, target, strip));
+                self.with_look(&look, |a| a.render(&mut v, items, target, strip));
             }
             let resized = before != v.size;
             self.views.insert(key, v);
@@ -3123,7 +3124,7 @@ impl App {
 
     /// Renders one widget for `t` into `v` (pixels, size, hit ranges, animations). `strip` is its
     /// window (the device held by the mouse is drawn there only).
-    fn render(&mut self, v: &mut View, items: &[Item], t: Target, strip: HWND) {
+    fn render(&mut self, v: &mut View, items: Vec<Item>, t: Target, strip: HWND) {
         let drag_here = self.drag.is_some() && strip == self.drag_on;
         let key = strip.0 as isize;
         let (own_ring, own_ring_percent, own_show_bar) = (self.ring, self.ring_percent, self.show_bar);
@@ -3131,21 +3132,20 @@ impl App {
         if !(own_ring && !own_ring_percent && !own_show_bar) && !t.vertical && self.squeezed.borrow().contains_key(&key) {
             // How wide it would be as chosen (it goes back to that as soon as that fits).
             if !known {
-                let pieces = self.pieces(items, t.s, false);
-                let mut full = View::default();
-                self.render_row(&mut full, &pieces, items, t.extent, t.s, t.shift_y, false, self.row_padding(strip));
-                self.full_w.insert(key, full.size.cx);
+                let pieces = self.pieces(&items, t.s, false);
+                let full = self.render_row(None, &pieces, &items, t.extent, t.s, t.shift_y, false, self.row_padding(strip));
+                self.full_w.insert(key, full);
             }
             self.ring = true;
             self.ring_percent = false;
             self.show_bar = false;
         }
-        let pieces = self.pieces(items, t.s, t.vertical);
+        let pieces = self.pieces(&items, t.s, t.vertical);
         if t.vertical {
             let w = t.extent.clamp((32.0 * t.s).round() as i32, (160.0 * t.s).round() as i32);
-            self.render_column(v, &pieces, items, w, t.s, drag_here);
+            self.render_column(v, &pieces, &items, w, t.s, drag_here);
         } else {
-            self.render_row(v, &pieces, items, t.extent, t.s, t.shift_y, drag_here, self.row_padding(strip));
+            self.render_row(Some(v), &pieces, &items, t.extent, t.s, t.shift_y, drag_here, self.row_padding(strip));
         }
         self.ring = own_ring;
         self.ring_percent = own_ring_percent;
@@ -3153,6 +3153,27 @@ impl App {
         v.scale = t.s;
         v.vertical = t.vertical;
         v.lit = if strip == self.hovered { lit_pixels(&v.px, v.size, t.s, self.light) } else { Vec::new() };
+        v.items = items;
+        v.ring_width = None;
+    }
+
+    /// Measure the rings for this frame before deciding whether to display them.
+    fn ring_width(&mut self, strip: HWND, bar: HWND, look: Look) -> Option<i32> {
+        let view = self.view_mut(strip)?;
+        if view.ring_width.is_some() {
+            return view.ring_width;
+        }
+        let items = std::mem::take(&mut view.items);
+        let t = self.bar_target(bar);
+        let rings = Look { ring: true, ring_percent: false, show_bar: false, ..look };
+        let width = self.with_look(&rings, |a| {
+            let pieces = a.pieces(&items, t.s, false);
+            a.render_row(None, &pieces, &items, t.extent, t.s, t.shift_y, false, a.row_padding(strip))
+        });
+        let view = self.view_mut(strip)?;
+        view.items = items;
+        view.ring_width = Some(width);
+        Some(width)
     }
 
     /// Space at both ends of a horizontal strip.
@@ -3179,25 +3200,33 @@ impl App {
         batteryhub::tray_probe::room(bar, br, x0.x, x0.x + w, self.main, WM_TRAY_PROBED, age, shown)
     }
 
-    /// Whether the widget in `strip` has room (see `fits_at`). One without room in the user's
-    /// style is first drawn as rings; only when those don't fit either is there no room.
+    /// Whether the widget in `strip` fits in the user's style or as rings.
     #[allow(clippy::too_many_arguments)]
-    fn room_or_squeeze(&self, strip: HWND, bar: HWND, br: RECT, left: i32, top: i32, w: i32, right: i32, s: f32, lay: &Layout) -> Option<bool> {
+    fn room_or_squeeze(&mut self, strip: HWND, bar: HWND, br: RECT, left: i32, top: i32, w: i32, right: i32, s: f32, lay: &Layout) -> Option<bool> {
         let key = strip.0 as isize;
         let squeezed = self.squeezed.borrow().contains_key(&key);
         let shown = unsafe { IsWindowVisible(strip).as_bool() };
         let fits = self.fits_at(bar, br, left, top, w, right, lay, shown)?;
         let lk = self.look_for_bar(bar);
         let (now, room) = squeeze_step(!(lk.ring && !lk.ring_percent && !lk.show_bar), squeezed, fits, || {
+            if !squeezed {
+                if self.is_sensor(strip) {
+                    return Some(true);
+                }
+                let width = self.ring_width(strip, bar, lk)?;
+                let left = self.spot_left(strip, bar, br, right, width, s, lay)?;
+                return self.fits_at(bar, br, left, top, width, right, lay, shown);
+            }
             // Should "fits as rings" and "fits as chosen" ever disagree, it changes at most once in
             // REGROW_AFTER instead of redrawing itself in a loop.
             if self.squeezed.borrow().get(&key).is_some_and(|since| since.elapsed() < REGROW_AFTER) {
-                return false;
+                return Some(false);
             }
-            let Some(&full) = self.full_w.get(&key) else { return false };
+            let &full = self.full_w.get(&key)?;
             // `shown` false: only a real answer lets it grow again.
-            self.spot_left(strip, bar, br, right, full, s, lay).and_then(|l| self.fits_at(bar, br, l, top, full, right, lay, false)) == Some(true)
-        });
+            let left = self.spot_left(strip, bar, br, right, full, s, lay)?;
+            self.fits_at(bar, br, left, top, full, right, lay, false)
+        })?;
         if now != squeezed {
             dbg_log(&format!("widget {key:X}: drawn as rings for lack of room: {now}"));
             if now {
@@ -3215,7 +3244,7 @@ impl App {
 
     /// Horizontal taskbar: the devices side by side, `bar_h` high.
     #[allow(clippy::too_many_arguments)]
-    fn render_row(&mut self, v: &mut View, pieces: &[Piece], items: &[Item], bar_h: i32, s: f32, shift_y: f32, drag_here: bool, padding: f32) {
+    fn render_row(&mut self, v: Option<&mut View>, pieces: &[Piece], items: &[Item], bar_h: i32, s: f32, shift_y: f32, drag_here: bool, padding: f32) -> i32 {
         let px = |x: f32| (x * s).round() as i32;
         let light = self.light;
         let h = bar_h.clamp(px(24.0), px(64.0));
@@ -3271,6 +3300,7 @@ impl App {
             x += pieces[k].m.w as f32;
         }
         let w = ((x + pad).round() as i32).max(1);
+        let Some(v) = v else { return w };
         // Alpha 1 everywhere: fully transparent pixels of a layered window let clicks fall through.
         let mut cv = Canvas { w, h, px: vec![0x0100_0000; (w * h) as usize] };
         if self.background {
@@ -3327,6 +3357,7 @@ impl App {
         self.charge_light(&mut cv, items, &ranges, &moves, false);
         v.size = SIZE { cx: w, cy: h };
         v.px = cv.px;
+        w
     }
 
     /// "Charging animation": the light passing over every charging device that is fully shown.
@@ -3678,11 +3709,12 @@ impl App {
     }
 
     /// Draws with the look of one widget, the main one's put back afterwards.
-    fn with_look(&mut self, look: &Look, draw: impl FnOnce(&mut App)) {
+    fn with_look<T>(&mut self, look: &Look, draw: impl FnOnce(&mut App) -> T) -> T {
         let main = self.main_look();
         self.apply_look(look);
-        draw(self);
+        let result = draw(self);
         self.apply_look(&main);
+        result
     }
 
     /// A temperature drawn in the warning colour ("Turn red from").
@@ -4643,7 +4675,7 @@ impl App {
     /// layout), or, when there is no clock window (Windows 11 draws it itself), just left of the
     /// first notification-area item that UI Automation reports (see tray_probe).
     /// Returns true while waiting for a check of the copy's place or available room.
-    fn place_mirror(&self, bar: HWND, strip: HWND) -> bool {
+    fn place_mirror(&mut self, bar: HWND, strip: HWND) -> bool {
         let sensor = self.is_sensor(strip);
         // The sensors' widget says nothing about the devices' room.
         let forget = |a: &Self| {
@@ -9917,16 +9949,18 @@ fn compact_lines(pieces: &[(Option<usize>, i32)]) -> (i32, i32) {
     (icon, row)
 }
 
-/// A horizontal widget's room, with the ring style tried before giving up: `fits` as it is drawn
-/// now, `full` (asked only while it is drawn as rings) whether the user's style fits again.
-/// Returns (drawn as rings from now on, there is room).
-fn squeeze_step(can_squeeze: bool, squeezed: bool, fits: bool, full: impl FnOnce() -> bool) -> (bool, bool) {
+/// A horizontal widget's room: `fits` as it is drawn now, `other_fits` in the other style.
+/// Returns (drawn as rings from now on, there is room), or None while checking whether rings fit.
+fn squeeze_step(can_squeeze: bool, squeezed: bool, fits: bool, other_fits: impl FnOnce() -> Option<bool>) -> Option<(bool, bool)> {
     match (can_squeeze, squeezed) {
-        (false, _) => (false, fits),
-        // Not decided yet when it does not fit: the rings are tried first.
-        (true, false) => (!fits, true),
-        (true, true) if full() => (false, true),
-        (true, true) => (true, fits),
+        (false, _) => Some((false, fits)),
+        (true, false) if fits => Some((false, true)),
+        (true, false) => {
+            let rings_fit = other_fits()?;
+            Some((rings_fit, rings_fit))
+        }
+        (true, true) if other_fits() == Some(true) => Some((false, true)),
+        (true, true) => Some((true, fits)),
     }
 }
 
@@ -11130,7 +11164,7 @@ mod tests {
                     if vertical {
                         app.render_column(&mut view, &pieces, &items, extent, scale, false);
                     } else {
-                        app.render_row(&mut view, &pieces, &items, extent, scale, 0.0, false, 8.0);
+                        app.render_row(Some(&mut view), &pieces, &items, extent, scale, 0.0, false, 8.0);
                     }
                     (pieces.len(), view.size, view.hits)
                 };
@@ -11172,15 +11206,18 @@ mod tests {
     #[test]
     fn rings_are_tried_before_giving_up() {
         let never = || panic!("not asked");
-        // Fits as chosen; no room as chosen: rings first, still counted as room.
-        assert_eq!(squeeze_step(true, false, true, never), (false, true));
-        assert_eq!(squeeze_step(true, false, false, never), (true, true));
+        // Fits as chosen; otherwise only switch to rings if their measured width fits.
+        assert_eq!(squeeze_step(true, false, true, never), Some((false, true)));
+        assert_eq!(squeeze_step(true, false, false, || Some(true)), Some((true, true)));
+        assert_eq!(squeeze_step(true, false, false, || Some(false)), Some((false, false)));
+        assert_eq!(squeeze_step(true, false, false, || None), None);
         // As rings: fits or not; back as chosen once that fits.
-        assert_eq!(squeeze_step(true, true, true, || false), (true, true));
-        assert_eq!(squeeze_step(true, true, false, || false), (true, false));
-        assert_eq!(squeeze_step(true, true, true, || true), (false, true));
+        assert_eq!(squeeze_step(true, true, true, || Some(false)), Some((true, true)));
+        assert_eq!(squeeze_step(true, true, false, || Some(false)), Some((true, false)));
+        assert_eq!(squeeze_step(true, true, true, || Some(true)), Some((false, true)));
+        assert_eq!(squeeze_step(true, true, true, || None), Some((true, true)));
         // Ring style already chosen: nothing narrower to try.
-        assert_eq!(squeeze_step(false, false, false, never), (false, false));
+        assert_eq!(squeeze_step(false, false, false, never), Some((false, false)));
     }
 
     #[test]
@@ -11624,7 +11661,7 @@ mod tests {
             assert_eq!(p.len(), expected_non_charging, "ring={ring} pct={show_percent} bar={show_bar}");
             let mut view = View::default();
             let item = Item { key: "test:speaker".into(), dev: Some(speaker(55)), vis: Some(0), f: 1.0, p: 1.0 };
-            app.render_row(&mut view, &p, &[item], 48, 1.0, 0.0, false, 8.0);
+            app.render_row(Some(&mut view), &p, &[item], 48, 1.0, 0.0, false, 8.0);
             assert!(view.size.cx > 0 && view.size.cy == 48);
 
             let pc = pieces_of(&mut app, charging.clone());
