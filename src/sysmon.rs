@@ -66,6 +66,8 @@ pub struct Sensor {
     pub status: DeviceStatus,
     /// RAM: bytes in use and in the machine.
     pub memory: Option<(u64, u64)>,
+    /// Network: bytes a second down and up (for the card's history).
+    pub net: Option<(u64, u64)>,
 }
 
 impl Sensor {
@@ -150,13 +152,13 @@ fn read_loop(target: WindowTarget, msg: u32) {
 
         if sources.loads {
             if let Some(percent) = cpu_load(&mut cpu_prev) {
-                items.push(Sensor { status: sensor("cpu", DeviceKind::Cpu, percent), memory: None });
+                items.push(Sensor { status: sensor("cpu", DeviceKind::Cpu, percent), memory: None, net: None });
             }
             if let Some((percent, used, total)) = memory_load() {
-                items.push(Sensor { status: sensor("ram", DeviceKind::Memory, percent), memory: Some((used, total)) });
+                items.push(Sensor { status: sensor("ram", DeviceKind::Memory, percent), memory: Some((used, total)), net: None });
             }
             if let Some(percent) = gpu_load {
-                items.push(Sensor { status: sensor("gpu", DeviceKind::Gpu, percent), memory: None });
+                items.push(Sensor { status: sensor("gpu", DeviceKind::Gpu, percent), memory: None, net: None });
             }
         } else {
             cpu_prev = None;
@@ -196,7 +198,7 @@ fn temperature_sensor(kind: DeviceKind, celsius: Option<i32>) -> Option<Sensor> 
     let status = DeviceStatus {
         key: temperature_key(kind)?.into(), name: kind.label_en().into(), kind, temp: Some(celsius?), ..Default::default()
     };
-    Some(Sensor { status, memory: None })
+    Some(Sensor { status, memory: None, net: None })
 }
 
 // ---- CPU and RAM -------------------------------------------------------------------------------
@@ -267,15 +269,21 @@ fn network_speed(prev: &mut Option<(u64, u64, Instant)>) -> Option<(u64, u64)> {
     (secs > 0.0).then(|| (rate(down, before.0), rate(up, before.1)))
 }
 
-/// "0 KB/s", "950 KB/s", "1.2 MB/s", "112 MB/s".
+/// "0B/s", "950K/s", "1.2M/s", "112M/s", "1.2G/s": the unit alone, with "/s" after it.
 pub fn speed_text(bytes: u64) -> String {
-    let (kb, mb) = (bytes as f64 / 1024.0, bytes as f64 / (1024.0 * 1024.0));
-    if kb < 999.5 {
-        format!("{kb:.0} KB/s")
+    let (kb, mb, gb) = (bytes as f64 / 1024.0, bytes as f64 / (1024.0 * 1024.0), bytes as f64 / (1024.0 * 1024.0 * 1024.0));
+    if bytes < 1024 {
+        format!("{bytes}B/s")
+    } else if kb < 999.5 {
+        format!("{kb:.0}K/s")
     } else if mb < 99.95 {
-        format!("{} MB/s", crate::i18n::decimal(mb, 1))
+        format!("{}M/s", crate::i18n::decimal(mb, 1))
+    } else if mb < 999.5 {
+        format!("{mb:.0}M/s")
+    } else if gb < 99.95 {
+        format!("{}G/s", crate::i18n::decimal(gb, 1))
     } else {
-        format!("{mb:.0} MB/s")
+        format!("{gb:.0}G/s")
     }
 }
 
@@ -284,7 +292,7 @@ pub const SPEED_GAP: &str = "  ";
 
 fn network_sensor(down: u64, up: u64) -> Sensor {
     let level_text = format!("\u{2193} {}{SPEED_GAP}\u{2191} {}", speed_text(down), speed_text(up));
-    Sensor { status: DeviceStatus { level_text, ..sensor("net", DeviceKind::Network, -1) }, memory: None }
+    Sensor { status: DeviceStatus { level_text, ..sensor("net", DeviceKind::Network, -1) }, memory: None, net: Some((down, up)) }
 }
 
 // ---- graphics processors -----------------------------------------------------------------------
@@ -556,6 +564,33 @@ pub fn icon(kind: DeviceKind, thermometer: bool, n: i32) -> Vec<u8> {
     out
 }
 
+/// One arrow (down or up) in the style of the network icon: a thin shaft with a triangular head,
+/// `n` x `n` coverage values.
+pub fn arrow(up: bool, n: i32) -> Vec<u8> {
+    const SUB: i32 = 4;
+    let line = (1.25 / n as f32).max(0.075);
+    let painted = |x: f32, y: f32| {
+        let inside = |x0: f32, y0: f32, x1: f32, y1: f32| x >= x0 && x < x1 && y >= y0 && y < y1;
+        let shaft = if up { inside(0.5 - line / 2.0, 0.3, 0.5 + line / 2.0, 0.92) } else { inside(0.5 - line / 2.0, 0.08, 0.5 + line / 2.0, 0.7) };
+        let head = if up { (0.06..0.36).contains(&y) && (x - 0.5).abs() < (y - 0.06) * 0.75 } else { (0.64..0.94).contains(&y) && (x - 0.5).abs() < (0.94 - y) * 0.75 };
+        shaft || head
+    };
+    let mut out = Vec::with_capacity((n * n) as usize);
+    for py in 0..n {
+        for px in 0..n {
+            let mut hit = 0;
+            for sy in 0..SUB {
+                for sx in 0..SUB {
+                    let at = |p: i32, s: i32| (p as f32 + (s as f32 + 0.5) / SUB as f32) / n as f32;
+                    hit += painted(at(px, sx), at(py, sy)) as i32;
+                }
+            }
+            out.push((hit * 255 / (SUB * SUB)) as u8);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -570,6 +605,15 @@ mod tests {
         let (plain, thermometer) = (icon(DeviceKind::Cpu, false, 24), icon(DeviceKind::Cpu, true, 24));
         assert_ne!(plain, thermometer);
         assert!(thermometer.iter().filter(|&&a| a > 127).count() > 40);
+    }
+
+    #[test]
+    fn each_speed_arrow_has_its_head_on_its_own_end() {
+        let (down, up) = (arrow(false, 24), arrow(true, 24));
+        let row = |a: &[u8], y: usize| (0..24).filter(|&x| a[y * 24 + x] > 0).count();
+        // Down is wide near the bottom and narrow at the top; up the other way round.
+        assert!(row(&down, 16) > row(&down, 4));
+        assert!(row(&up, 8) > row(&up, 20));
     }
 
     #[test]
@@ -621,12 +665,14 @@ mod tests {
 
     #[test]
     fn network_speed_is_counted_between_two_reads() {
-        assert_eq!([0, 971_776, 1_258_291, 117_440_512].map(speed_text), ["0 KB/s", "949 KB/s", "1.2 MB/s", "112 MB/s"]);
+        assert_eq!([0, 971_776, 1_258_291, 117_440_512].map(speed_text), ["0B/s", "949K/s", "1.2M/s", "112M/s"]);
+        assert_eq!(speed_text(5_368_709_120), "5.0G/s");
         let mut prev = None;
         assert!(network_speed(&mut prev).is_none() && prev.is_some());
         prev = Some((u64::MAX, u64::MAX, Instant::now() - Duration::from_secs(1)));
         assert_eq!(network_speed(&mut prev), Some((0, 0)));
         assert!(network_sensor(1024, 0).status.is_system());
+        assert_eq!(network_sensor(1024, 512).net, Some((1024, 512)));
     }
 
     #[test]
