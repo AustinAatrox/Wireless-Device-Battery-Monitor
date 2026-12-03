@@ -3,6 +3,7 @@
 pub mod airpods;
 pub mod ajazz_8k;
 pub mod alienware;
+pub mod aw610m;
 pub mod ajazz_aj200p;
 pub mod ajazz_aj139;
 pub mod ajazz_aj179;
@@ -165,6 +166,7 @@ pub mod hitscan;
 pub mod inzone;
 pub mod wlmouse;
 pub mod xbox_headset;
+pub mod xiaomi_mouse;
 pub mod xiberia;
 pub mod xinput;
 pub mod zowie;

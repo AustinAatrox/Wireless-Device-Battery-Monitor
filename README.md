@@ -527,6 +527,12 @@ If the slots are hidden, separated, or too narrow for the strip, BatteryHub uses
 | Headphones connected through [BlueCaster](https://github.com/SeiyaFunaokaJP/BlueCaster) | Their level from BlueCaster's named pipe (its documented interface for other programs), while its core runs; nothing is sent to the adapter or the headphones. Added and tested by [4679](https://github.com/4679) with an OPPO Enco Air5 Pro (PR [#932](../../pull/932)) |
 | MCHOSE G98 V2, G98 Pro | Receiver `41E4:2004`, the AULA / MCHOSE "BY" read (read there by [HaloBattery](https://github.com/HeyOkay/HaloBattery) and FerrisPulse); not tried on hardware here ([#933](../../issues/933)). The G98 Pro's SinoWealth receiver `258A:01BB` takes the same read, checked on one in pull request [#977](../../pull/977) |
 | HyperX Cloud MIX 2 | Dongle `03F0:0FAE`: the Cloud III S battery query on the same `01C0` collection, listed only when it gives a level; not tried on hardware here, [#791](../../issues/791) |
+| Alienware AW610M | Receiver `0461:4EC0` or cable `0461:4E9D`, read measured on the mouse by its owner ([#1069](../../issues/1069)); not tried on hardware here |
+| Xiaomi Gaming Mouse 2 | 2.4 GHz receiver `2717:5111`, the battery read of Xiaomi's driver as tried by its owner ([#1080](../../issues/1080)); not tried on hardware here |
+| DAREU A950 PRO | `260D:1115`, CompX report 8, both queries sent by its owner ([#1027](../../issues/1027)) |
+| Rapoo mouse on `24AE:1460` | The Rapoo status report, listened to only ([#1078](../../issues/1078)); not tried on hardware here |
+| MCHOSE G98 V3 | Receiver `3837:1015` with that product name, the G87 V3's read, checked by its owner against M HUB ([#996](../../issues/996)) |
+| WOBKEY Rainy75 | `320F:5088` / `320F:5055`: a slow read, up to 20 s, sent only between key presses ([#1056](../../issues/1056), [#1061](../../issues/1061)); not tried on hardware here |
 | CHERRY MX 8.2 Xaga | `046A:01C3`: the MX 3.0S battery query, listed only when it gives a level; not tried on hardware here |
 | CHERRY MX 8.3 | USB cable `046A:01DA` (checked on hardware by [yanghuiloong](https://github.com/yanghuiloong), [PR #1050](../../pull/1050)) and "MX8.3 Dongle" `046A:01DB`: the MX 3.0S query on the same collection, listed only when it gives a level |
 | LAMZU on the "8K Dongle V2" | `37B0:002E`, the LAMZU feature query on the same collection; unconfirmed |

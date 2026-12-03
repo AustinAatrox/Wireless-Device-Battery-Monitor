@@ -110,7 +110,7 @@ pub fn decode_status(r: &[u8]) -> Option<(i32, bool)> {
 /// Hub's VT_nrf54L decoder reads it, documented by the original C++ BatteryHub (GPL-3.0,
 /// src/drivers/rapoo_protocol.h; #668, #851): low nibble of byte 1 = link (0..2), byte 7 = 1 on
 /// battery or 2 charging, byte 8 = level. Only listened to.
-const NORDIC: [(u16, u16, &str); 17] = [
+const NORDIC: [(u16, u16, &str); 18] = [
     (0x1412, 0x4612, "Rapoo VT3"),
     (0x1416, 0x4616, "Rapoo VT7 Max"),
     (0x1410, 0x4610, "Rapoo VT0"),
@@ -127,6 +127,7 @@ const NORDIC: [(u16, u16, &str); 17] = [
     (0x1B06, 0x4B06, "Rapoo VT3 Max V2"),
     (0x1462, 0x4662, "Rapoo VT3 V2"), // #890, the reporter's frames
     (0x1464, 0x4664, "Rapoo VT3S V2"), // #647, frames captured live on the mouse
+    (0x1460, 0x4660, "Rapoo mouse"), // #1078, the reporter's capture; bytes 13..14 name 4660
     // A 13-byte FF00:0002 with the same report; no cable id known (the original C++ BatteryHub 1.1.3,
     // from a report; not tried on hardware).
     (0x1214, 0x0000, "Rapoo mouse"),
