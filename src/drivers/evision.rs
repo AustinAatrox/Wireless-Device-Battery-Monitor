@@ -33,9 +33,12 @@ const RECEIVER_EVERY: Duration = Duration::from_secs(10 * 60);
 const SILENT_EVERY: Duration = Duration::from_secs(2 * 60);
 
 /// Product strings (receiver and cable) and whether VGN HUB's variant of the request is used.
-const MODELS: [(&str, bool); 17] = [
+const MODELS: [(&str, bool); 19] = [
     ("ATK V75X 2.4G Dongle", false),
     ("ATK V75X", false),
+    // The same keyboard under the VXE name, as its owner's receiver calls itself.
+    ("VXE V75X 2.4G Dongle", false),
+    ("VXE V75X", false),
     ("VGN S99 2.4G Dongle", true),
     ("VGN S99", true),
     ("VGN V98pro V2 2.4G Dongle", true),
