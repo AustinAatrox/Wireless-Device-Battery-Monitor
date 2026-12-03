@@ -270,7 +270,7 @@ pub fn run_async(hwnd: HWND, msg: u32, read: impl FnOnce() -> Vec<DeviceStatus> 
 
 // ---- autostart ---------------------------------------------------------------------------------
 
-const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+use crate::install::RUN_KEY;
 
 pub fn exe_path() -> String {
     let mut buf = [0u16; 1024];
@@ -279,7 +279,7 @@ pub fn exe_path() -> String {
 }
 
 pub fn autostart_enabled(name: &str) -> bool {
-    util::reg_get_string(RUN_KEY, name).is_some_and(|v| v.to_lowercase().contains(&exe_path().to_lowercase()))
+    crate::install::autostart_enabled(name, std::path::Path::new(&exe_path()))
 }
 
 pub fn set_autostart(name: &str, on: bool) {
