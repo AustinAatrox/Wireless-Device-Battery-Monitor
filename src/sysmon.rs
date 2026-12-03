@@ -6,8 +6,9 @@
 //!  * RAM: `GlobalMemoryStatusEx` (percentage, total and available bytes);
 //!  * GPU load: the engines' running times from the graphics kernel (D3DKMTQueryStatistics), the
 //!    figures Task Manager shows, for any maker's card.
-//!  * GPU temperature: the graphics kernel's figure for the card, the one Task Manager shows (NVIDIA
-//!    cards; nvml.dll took some 20 MB of memory with every reading);
+//!  * GPU temperature: the graphics kernel's figure for the card, the one Task Manager shows, for
+//!    NVIDIA and AMD cards. No vendor library is loaded, nvml.dll included: it is no longer
+//!    a dependency (because it took some 20 MB of memory with every reading);
 //!  * CPU temperature: from a monitoring tool that is running (cputemp.rs);
 //!  * network speed: the byte counters of the network cards (`GetIfTable2`) between two reads.
 //!
@@ -397,7 +398,7 @@ fn engine_times(before: Option<&EngineTimes>) -> (EngineTimes, CardAddresses) {
     (out, cards)
 }
 
-// ---- NVIDIA cards ------------------------------------------------------------------------------
+// ---- GPU temperatures --------------------------------------------------------------------------
 
 #[derive(Default)]
 struct GpuTemperature {
@@ -408,31 +409,38 @@ struct GpuTemperature {
 impl GpuTemperature {
     fn refresh_cards(&mut self) {
         if self.until_scan == 0 {
-            self.cards = nvidia_cards().unwrap_or_default();
+            self.cards = gpu_cards().unwrap_or_default();
             self.until_scan = ASK_ALL_EVERY;
         }
         self.until_scan -= 1;
     }
 
     fn awake(&self) -> bool {
-        !self.cards.is_empty() && self.cards.iter().all(|&(node, _)| nvidia_awake(node))
+        !self.cards.is_empty() && self.cards.iter().all(|&(node, _)| card_awake(node))
     }
 
     fn sample(&mut self, active: &[PciAddress]) -> Option<i32> {
-        kernel_temperature(nvidia_targets(&self.cards, active, nvidia_awake)?)
+        kernel_temperature(temperature_targets(&self.cards, active, card_awake)?)
     }
 }
 
-fn nvidia_cards() -> Option<Vec<(u32, PciAddress)>> {
+/// PCI vendor ids whose cards the graphics kernel reports a temperature for: NVIDIA and AMD.
+const TEMPERATURE_VENDORS: [&str; 2] = [r"PCI\VEN_10DE&", r"PCI\VEN_1002&"];
+
+/// Whether a display device belongs to a card whose driver may report a temperature.
+fn temperature_card(instance_id: &str) -> bool {
+    TEMPERATURE_VENDORS.iter().any(|&vendor| instance_id.get(..vendor.len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case(vendor)))
+}
+
+fn gpu_cards() -> Option<Vec<(u32, PciAddress)>> {
     let set = DevSet::present_class(&GUID_DEVCLASS_DISPLAY)?;
     let (nodes, complete) = set.nodes_with_status();
     if !complete {
         return None;
     }
-    const PREFIX: &str = r"PCI\VEN_10DE&";
     nodes
         .iter()
-        .filter(|n| n.instance_id.get(..PREFIX.len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case(PREFIX)))
+        .filter(|n| temperature_card(&n.instance_id))
         .map(|n| {
             let bus = n.u32(&DEVPKEY_Device_BusNumber)?;
             let address = n.u32(&DEVPKEY_Device_Address)?;
@@ -441,7 +449,7 @@ fn nvidia_cards() -> Option<Vec<(u32, PciAddress)>> {
         .collect()
 }
 
-fn nvidia_awake(node: u32) -> bool {
+fn card_awake(node: u32) -> bool {
     // Windows keeps this PnP property. Asking for it does not open the graphics device.
     let mut power = CM_POWER_DATA::default();
     let mut size = size_of::<CM_POWER_DATA>() as u32;
@@ -450,13 +458,13 @@ fn nvidia_awake(node: u32) -> bool {
     status == CR_SUCCESS && kind == DEVPROP_TYPE_BINARY && size == size_of::<CM_POWER_DATA>() as u32 && power.PD_MostRecentPowerState == PowerDeviceD0
 }
 
-fn nvidia_targets<'a>(
+fn temperature_targets<'a>(
     cards: &'a [(u32, PciAddress)],
     active: &'a [PciAddress],
     awake: impl Fn(u32) -> bool,
 ) -> Option<impl Iterator<Item = (u32, PciAddress)> + 'a> {
     let targets = cards.iter().copied().filter(|(_, pci)| active.contains(pci));
-    // An SLI handle lookup can attach a second GPU. Skip the poll if any NVIDIA state is unknown or asleep.
+    // An SLI handle lookup can attach a second GPU. Skip the poll if any card's state is unknown or asleep.
     if !targets.clone().any(|_| true) || !cards.iter().all(|&(node, _)| awake(node)) {
         return None;
     }
@@ -465,7 +473,7 @@ fn nvidia_targets<'a>(
 
 /// The hottest of the `targets` in whole °C, as the graphics kernel reports it.
 fn kernel_temperature(targets: impl Iterator<Item = (u32, PciAddress)>) -> Option<i32> {
-    let wanted: Vec<PciAddress> = targets.filter(|&(node, _)| nvidia_awake(node)).map(|(_, pci)| pci).collect();
+    let wanted: Vec<PciAddress> = targets.filter(|&(node, _)| card_awake(node)).map(|(_, pci)| pci).collect();
     let mut adapters = [D3DKMT_ADAPTERINFO::default(); 16];
     let mut list = D3DKMT_ENUMADAPTERS2 { NumAdapters: adapters.len() as u32, pAdapters: adapters.as_mut_ptr() };
     if unsafe { D3DKMTEnumAdapters2(&mut list) }.is_err() {
@@ -591,13 +599,33 @@ mod tests {
         let nvidia = (1, 0, 0);
         let other = (0, 2, 0);
         let cards = [(42, nvidia)];
-        assert!(nvidia_targets(&cards, &[], |_| panic!("no active work")).is_none());
-        assert!(nvidia_targets(&cards, &[other], |_| panic!("only another adapter is active")).is_none());
-        assert!(nvidia_targets(&cards, &[nvidia], |_| false).is_none());
+        assert!(temperature_targets(&cards, &[], |_| panic!("no active work")).is_none());
+        assert!(temperature_targets(&cards, &[other], |_| panic!("only another adapter is active")).is_none());
+        assert!(temperature_targets(&cards, &[nvidia], |_| false).is_none());
         let more_cards = [(42, nvidia), (43, (2, 0, 0))];
-        assert!(nvidia_targets(&more_cards, &[nvidia], |node| node == 42).is_none());
+        assert!(temperature_targets(&more_cards, &[nvidia], |node| node == 42).is_none());
         let work = [other, nvidia];
-        assert_eq!(nvidia_targets(&cards, &work, |node| node == 42).unwrap().collect::<Vec<_>>(), [(42, nvidia)]);
+        assert_eq!(temperature_targets(&cards, &work, |node| node == 42).unwrap().collect::<Vec<_>>(), [(42, nvidia)]);
+    }
+
+    #[test]
+    fn only_nvidia_and_amd_cards_are_read_for_temperature() {
+        assert!(temperature_card(r"PCI\VEN_10DE&DEV_2504&SUBSYS_00000000&REV_A1\4&1A2B3C4D&0&0008"));
+        assert!(temperature_card(r"PCI\VEN_1002&DEV_73FF&SUBSYS_651C1EFE&REV_C7\6&150B64E6&0&00000008"));
+        // Intel's graphics adapter is not read: no driver reports its temperature through this path yet.
+        assert!(!temperature_card(r"PCI\VEN_8086&DEV_4650&SUBSYS_00000000&REV_02\3&11583659&0&00"));
+    }
+
+    #[test]
+    fn amd_temperature_requires_recent_work_and_a_powered_device() {
+        let amd = (3, 0, 0);
+        let other = (0, 2, 0);
+        let cards = [(84, amd)];
+        assert!(temperature_targets(&cards, &[], |_| panic!("no active work")).is_none());
+        assert!(temperature_targets(&cards, &[other], |_| panic!("only another adapter is active")).is_none());
+        assert!(temperature_targets(&cards, &[amd], |_| false).is_none());
+        let work = [other, amd];
+        assert_eq!(temperature_targets(&cards, &work, |node| node == 84).unwrap().collect::<Vec<_>>(), [(84, amd)]);
     }
 
     #[test]
