@@ -6760,13 +6760,15 @@ impl App {
 
     /// True when the caller must not start a read now: a game is full screen (#1036), or it just
     /// left and the one full read that makes up for the skipped ones starts here.
-    fn game_pause(&mut self) -> bool {
-        if paused_for_game() {
+    fn game_pause(&mut self, paused: bool) -> bool {
+        if paused {
             self.poll_skipped = true;
             return true;
         }
         let skipped = std::mem::take(&mut self.poll_skipped);
-        if skipped {
+        if skipped && self.polling {
+            self.pending_change = true;
+        } else if skipped {
             self.start_poll();
         }
         skipped
@@ -7373,12 +7375,11 @@ impl App {
         }
     }
 
-    fn poll_for_vibration(&mut self) {
+    fn poll_for_vibration(&mut self, paused: bool) {
+        if self.game_pause(paused) {
+            return;
+        }
         unsafe {
-            let _ = KillTimer(Some(self.main), TIMER_VIBRATION);
-            if self.vibrations.next_deadline().is_none() {
-                return;
-            }
             if self.polling {
                 SetTimer(Some(self.main), TIMER_VIBRATION, 1000, None);
             } else {
@@ -10616,23 +10617,28 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             WM_TIMER => {
                 with_app(|a| match wp.0 {
                     TIMER_POLL => {
-                        if !a.game_pause() {
+                        if !a.game_pause(paused_for_game()) {
                             a.start_poll();
                         }
                     }
                     TIMER_DEVCHANGE => {
                         let _ = KillTimer(Some(hwnd), TIMER_DEVCHANGE);
                         a.devchange = true;
-                        if !a.game_pause() {
+                        if !a.game_pause(paused_for_game()) {
                             a.start_poll();
                         }
                     }
                     TIMER_QUICK => {
-                        if !a.game_pause() {
+                        if !a.game_pause(paused_for_game()) {
                             a.start_quick();
                         }
                     }
-                    TIMER_VIBRATION => a.poll_for_vibration(),
+                    TIMER_VIBRATION => {
+                        let _ = KillTimer(Some(hwnd), TIMER_VIBRATION);
+                        if a.vibrations.next_deadline().is_some() {
+                            a.poll_for_vibration(paused_for_game());
+                        }
+                    }
                     TIMER_NOTIFY => {
                         a.end_notify();
                         a.show_next_low();
@@ -10714,7 +10720,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             WM_FOREGROUND => {
                 with_app(|a| {
                     if a.poll_skipped {
-                        a.game_pause();
+                        a.game_pause(paused_for_game());
                     }
                     if a.strip_popup {
                         a.place();
@@ -11855,6 +11861,24 @@ mod tests {
         let (icons, _, text, _, _) = app.strip_fonts(1.0);
         assert_eq!(p[0].m.a, device_icon(&speaker(-1), icons, false).a);
         assert_eq!(p[1].m.a, mask("?", text, false).a);
+    }
+
+    #[test]
+    fn vibration_poll_waits_for_game_exit_and_manual_refresh_can_still_request_a_read() {
+        // A read already in flight lets us observe follow-up requests without querying hardware.
+        let mut app = App { polling: true, ..Default::default() };
+        app.poll_for_vibration(true);
+        assert!(app.poll_skipped);
+        assert!(!app.pending_change);
+
+        assert!(app.game_pause(false));
+        assert!(std::mem::take(&mut app.pending_change));
+        assert!(!app.game_pause(false));
+        assert!(!app.pending_change);
+
+        app.poll_for_vibration(true);
+        app.manual_refresh(true);
+        assert!(app.manual && app.forget && app.pending_change);
     }
 
     #[test]
