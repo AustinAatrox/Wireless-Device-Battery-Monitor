@@ -18,6 +18,7 @@ A new update is available:\n\n        {current}  ->  {new}\n\nDo you want to upd
 All monitors = すべてのモニター
 Apr = 4月
 Asleep = スリープ中
+Battery reading not updated = バッテリー残量は未更新
 Aug = 8月
 Automatic update check is on.\n\nBatteryHub looks for a new version only when it starts (at sign-in or when you start it), not while it runs. When there is one, it asks you whether to update (or, with "Install updates silently", installs it in the background). = 更新の自動確認がオンになりました。\n\nBatteryHub は起動時 (サインイン時や手動で起動したとき) にだけ新しいバージョンを確認し、実行中は確認しません。新しいバージョンがあれば更新するかどうかを尋ねます (「更新をサイレントでインストール」がオンならバックグラウンドでインストールします)。
 Automatically check for updates = 更新を自動的に確認する

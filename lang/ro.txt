@@ -23,6 +23,7 @@ A new update is available:\n\n        {current}  ->  {new}\n\nDo you want to upd
 All monitors = Toate monitoarele
 Apr = Apr
 Asleep = În repaus
+Battery reading not updated = Nivelul bateriei nu a fost încă actualizat
 Aug = Aug
 Automatic update check is on.\n\nBatteryHub looks for a new version only when it starts (at sign-in or when you start it), not while it runs. When there is one, it asks you whether to update (or, with "Install updates silently", installs it in the background). = Verificarea automată a actualizărilor este activată.\n\nBatteryHub caută o versiune nouă doar la pornire (la autentificare sau la lansarea manuală), nu în timpul funcționării. Dacă există una, îți cere confirmarea (sau, dacă este activată opțiunea „Instalează actualizările în fundal”, o instalează în fundal).
 Automatically check for updates = Verifică automat actualizările

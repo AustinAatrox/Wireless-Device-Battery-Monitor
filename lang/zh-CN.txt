@@ -18,6 +18,7 @@ A new update is available:\n\n        {current}  ->  {new}\n\nDo you want to upd
 All monitors = 所有显示器
 Apr = 4月
 Asleep = 睡眠中
+Battery reading not updated = 电量暂未更新
 Aug = 8月
 Automatic update check is on.\n\nBatteryHub looks for a new version only when it starts (at sign-in or when you start it), not while it runs. When there is one, it asks you whether to update (or, with "Install updates silently", installs it in the background). = 已开启自动检查更新。\n\nBatteryHub 只在启动时（登录或手动启动时）检查新版本，运行期间不会检查。如果有新版本，会询问是否更新（开启“静默安装更新”时则在后台安装）。
 Automatically check for updates = 自动检查更新

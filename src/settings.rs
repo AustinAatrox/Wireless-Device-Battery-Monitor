@@ -59,7 +59,7 @@ pub fn set_threshold(settings_key: &str, device_key: &str, value: i32) -> bool {
 
 /// Low = discharging, a known level, at or below the device's warning level.
 pub fn is_low(s: &DeviceStatus, threshold: i32) -> bool {
-    !s.charging && !s.is_full() && s.connected && s.percent >= 0 && s.percent <= threshold
+    !s.awaiting_report && !s.charging && !s.is_full() && s.connected && s.percent >= 0 && s.percent <= threshold
 }
 
 /// "Colour by level": red at or below the device's warning level, yellow up to twice that, green

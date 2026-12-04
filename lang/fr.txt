@@ -18,6 +18,7 @@ A new update is available:\n\n        {current}  ->  {new}\n\nDo you want to upd
 All monitors = Tous les écrans
 Apr = avr.
 Asleep = En veille
+Battery reading not updated = Niveau de batterie non actualisé
 Aug = août
 Automatic update check is on.\n\nBatteryHub looks for a new version only when it starts (at sign-in or when you start it), not while it runs. When there is one, it asks you whether to update (or, with "Install updates silently", installs it in the background). = La recherche automatique de mises à jour est activée.\n\nBatteryHub cherche une nouvelle version uniquement au démarrage (à l'ouverture de session ou quand vous le lancez), pas pendant qu'il fonctionne. S'il en trouve une, il vous demande s'il faut mettre à jour (ou, avec « Installer les mises à jour en silence », l'installe en arrière-plan).
 Automatically check for updates = Rechercher automatiquement les mises à jour

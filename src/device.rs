@@ -175,6 +175,8 @@ pub struct DeviceStatus {
     pub percent: i32,
     /// Unix time of the last battery reading, when its source supplied a known measurement time.
     pub measured_at: Option<u64>,
+    /// The visible level is cached while waiting for another passive report.
+    pub awaiting_report: bool,
     /// Extra breakdown, e.g. "L 80%, R 75%, case 40%".
     pub detail: String,
     /// Earbuds that report each bud: their levels (`percent` is the lower one in use).
@@ -196,6 +198,8 @@ pub struct DeviceStatus {
     pub temp: Option<i32>,
     /// Keep showing the last value this long if the device stops answering.
     pub grace_sec: u32,
+    /// A silent poll keeps the last reading and allows a quick retry instead of inferring sleep.
+    pub retry_on_silent_read: bool,
     pub vid: u16,
     /// The USB / HID product (vid, pid) the device is read through - its receiver, cable or BT HID
     /// link - or None when it is not read over HID (Bluetooth properties, BLE broadcasts, XInput).
@@ -217,6 +221,7 @@ impl Default for DeviceStatus {
             kind: DeviceKind::Other,
             percent: -1,
             measured_at: None,
+            awaiting_report: false,
             detail: String::new(),
             buds: None,
             level_text: String::new(),
@@ -229,6 +234,7 @@ impl Default for DeviceStatus {
             millivolts: 0,
             temp: None,
             grace_sec: 0,
+            retry_on_silent_read: false,
             vid: 0,
             hw: None,
             receiver: None,
@@ -238,9 +244,15 @@ impl Default for DeviceStatus {
     }
 }
 
+pub const AWAITING_REPORT_LABEL: &str = n_("Battery reading not updated");
+
 impl DeviceStatus {
+    pub fn has_live_state(&self) -> bool {
+        self.connected && !self.asleep && !self.awaiting_report
+    }
+
     pub(crate) fn stamp_measurement(&mut self) {
-        if self.connected && !self.asleep && (0..=100).contains(&self.percent) {
+        if self.has_live_state() && (0..=100).contains(&self.percent) {
             self.measured_at.get_or_insert_with(crate::history::now_secs);
         }
     }
@@ -256,6 +268,9 @@ impl DeviceStatus {
     pub fn status_text(&self) -> String {
         if !self.connected {
             return crate::i18n::tr("disconnected");
+        }
+        if self.awaiting_report {
+            return format!("{} ({})", self.level(), crate::i18n::tr(AWAITING_REPORT_LABEL));
         }
         let mut t = if self.percent >= 0 {
             format!("{}%", self.percent)
@@ -277,16 +292,16 @@ impl DeviceStatus {
 
     /// On power and fully charged: reported as full, or charging at 100%.
     pub fn is_full(&self) -> bool {
-        self.connected && (self.full || (self.charging && self.percent >= 100))
+        self.connected && !self.awaiting_report && (self.full || (self.charging && self.percent >= 100))
     }
 
     /// Charging (on power, not yet full).
     pub fn is_charging(&self) -> bool {
-        self.connected && self.charging && !self.is_full()
+        self.connected && !self.awaiting_report && self.charging && !self.is_full()
     }
 
     pub fn is_charging_estimated(&self) -> bool {
-        self.charging_estimated && self.connected && !self.asleep && !self.charging && !self.full
+        self.charging_estimated && self.has_live_state() && !self.charging && !self.full
     }
 
     /// Use the same battery indicator for inferred and reported charging.
@@ -332,6 +347,8 @@ impl DeviceStatus {
     pub fn charge_text(&self) -> String {
         let state = if !self.connected {
             n_("disconnected")
+        } else if self.awaiting_report {
+            AWAITING_REPORT_LABEL
         } else if self.shows_full() {
             n_("fully charged")
         } else if self.charging || self.is_charging_estimated() {

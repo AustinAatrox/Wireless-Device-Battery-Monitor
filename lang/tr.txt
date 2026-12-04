@@ -18,6 +18,7 @@ A new update is available:\n\n        {current}  ->  {new}\n\nDo you want to upd
 All monitors = Tüm monitörler
 Apr = Nis
 Asleep = Uykuda
+Battery reading not updated = Pil seviyesi henüz güncellenmedi
 Aug = Ağu
 Automatic update check is on.\n\nBatteryHub looks for a new version only when it starts (at sign-in or when you start it), not while it runs. When there is one, it asks you whether to update (or, with "Install updates silently", installs it in the background). = Otomatik güncelleme denetimi açık.\n\nBatteryHub yeni sürümü yalnızca başlarken arar (oturum açıldığında veya siz başlattığınızda), çalışırken aramaz. Yeni bir sürüm varsa güncellemek isteyip istemediğinizi sorar (veya "Güncellemeleri sessizce yükle" ile arka planda yükler).
 Automatically check for updates = Güncellemeleri otomatik denetle

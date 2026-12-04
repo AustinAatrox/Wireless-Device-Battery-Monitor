@@ -42,10 +42,9 @@
 //!   between frames (B2, B3, B5). Charging is taken from byte 7 as on the models above (not seen
 //!   here). Only listened to.
 //!
-//! The push-only collections are only read, for a few seconds per poll: a mouse that is switched
-//! off sends nothing, so the last level stays shown (dimmed after the grace time) instead of a
-//! made-up value. A poll that hears nothing does not claim the device, so no flicker is introduced
-//! while Rapoo A HUB is open.
+//! The push-only collections are only read, for a few seconds per poll. The shared report 07
+//! receiver path keeps the last reading and retries after a quiet poll: it can miss a report
+//! from a mouse that is still on. A poll that hears nothing does not claim the device.
 use crate::device::{DeviceKind, DeviceStatus, PollContext};
 use crate::drivers::sdi::container_of_interface;
 use crate::hid::{HidColl, HidDev};
@@ -265,6 +264,7 @@ fn poll_pushed(ctx: &mut PollContext, quick: bool, (receiver, cable, name): (u16
             via: via.into(),
             hw: Some((VID, pid)),
             grace_sec: 1800,
+            retry_on_silent_read: pid == receiver,
             percent,
             charging,
             ..Default::default()
