@@ -10,6 +10,7 @@ pub mod ajazz_aj179;
 pub mod akko;
 pub mod areson;
 pub mod armorx;
+pub mod bigbigwon;
 pub mod astro;
 pub mod astro_a50_gen4;
 pub mod asus_mouse;
