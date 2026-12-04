@@ -13,7 +13,7 @@ use crate::hid::{self, HidColl, HidDev};
 
 const VID: u16 = 0x3837;
 const PID: u16 = 0x1015;
-pub const PRODUCT: &str = "MCHOSE G87 V3 2.4G";
+const PRODUCT: &str = "MCHOSE G87 V3 2.4G";
 /// (product string, name, key). The G98 V3's owner sent this read and got M HUB's level (#996).
 const G87: (&str, &str) = ("MCHOSE G87 V3", "mchose:3837:1015:g87v3");
 const MODELS: [(&str, (&str, &str)); 2] = [(PRODUCT, G87), ("MCHOSE G98 V3 2.4G", ("MCHOSE G98 V3", "mchose:3837:1015:g98v3"))];
@@ -30,6 +30,11 @@ struct State {
 }
 
 static STATE: Mutex<Option<HashMap<String, State>>> = Mutex::new(None);
+
+/// Whether `product` is a keyboard read here, so the other reader of this receiver leaves it alone.
+pub fn reads(product: &str) -> bool {
+    MODELS.iter().any(|(p, _)| *p == product.trim())
+}
 
 fn battery_header(len: u8, sequence: u8) -> [u8; 8] {
     [REPORT_ID, 1, 3, len, BATTERY_COMMAND[0], BATTERY_COMMAND[1], 0, sequence]

@@ -163,7 +163,7 @@ fn poll_k87(ctx: &mut PollContext) {
         return;
     }
     let mut colls = ctx.find(VID, K87, |c| c.page() == 0xFF80 && c.usage() == 0x0001 && c.in_len() == 64 && c.out_len() == 64);
-    colls.retain(|c| hid::product_string(c).trim() != crate::drivers::mchose_qhw::PRODUCT);
+    colls.retain(|c| !crate::drivers::mchose_qhw::reads(&hid::product_string(c)));
     let Some(first) = colls.first() else { return };
     let mut last = K87_LAST.lock().unwrap_or_else(|e| e.into_inner());
     let (at, info) = match &*last {

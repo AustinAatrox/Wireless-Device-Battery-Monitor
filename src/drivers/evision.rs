@@ -255,7 +255,8 @@ fn slow_read(c: &HidColl) -> Option<(i32, bool)> {
             }
             sent = Some(Instant::now());
         }
-        if let Some(Some(reading)) = d.read(200).and_then(|r| parse(&r, G3M_SUM)) {
+        // A level of 0 is not an answer here (#1034).
+        if let Some(Some(reading @ (1.., _))) = d.read(200).and_then(|r| parse(&r, G3M_SUM)) {
             return Some(reading);
         }
     }
@@ -280,7 +281,8 @@ pub fn poll(ctx: &mut PollContext) {
         if cable || st.next_ask.is_none_or(|t| now >= t) {
             st.seq = st.seq % 0xFFFF + 1;
             let got = read(c, st.seq, vgn);
-            st.next_ask = Some(now + if got.is_some() || cable { RECEIVER_EVERY } else { SILENT_EVERY });
+            // A keyboard that was charging is asked again sooner, so unplugging the cable shows.
+            st.next_ask = Some(now + if got.is_some_and(|(_, charging)| !charging) || cable { RECEIVER_EVERY } else { SILENT_EVERY });
             if got.is_some() {
                 st.answered_once = true;
             }

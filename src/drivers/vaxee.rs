@@ -39,8 +39,11 @@ fn ask(d: &HidDev, cmd: u8) -> Option<u8> {
     if !d.set_feature(&request(cmd)) {
         return None;
     }
-    sleep_ms(PAUSE_MS);
-    parse(&d.get_feature(REPORT)?, cmd)
+    // Two VAXEE 8K owners see nothing with a single read after 100 ms: look a few more times.
+    (0..6).find_map(|_| {
+        sleep_ms(PAUSE_MS);
+        parse(&d.get_feature(REPORT)?, cmd)
+    })
 }
 
 /// (level, charging). A level of 0 counts as no mouse linked, not as an empty battery.

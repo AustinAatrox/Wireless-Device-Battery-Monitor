@@ -541,6 +541,9 @@ If the slots are hidden, separated, or too narrow for the strip, BatteryHub uses
 | Rapoo mouse on `24AE:1460` | The Rapoo status report, listened to only ([#1078](../../issues/1078)); not tried on hardware here |
 | MCHOSE G98 V3 | Receiver `3837:1015` with that product name, the G87 V3's read, checked by its owner against M HUB ([#996](../../issues/996)) |
 | WOBKEY Rainy75 | `320F:5088` / `320F:5055`: a slow read, up to 20 s, sent only between key presses ([#1056](../../issues/1056), [#1061](../../issues/1061)); not tried on hardware here |
+| CHERRY XTRFY M50 Wireless | On its dongle `046A:01D3`: worked out from the owner's capture of CHERRY's software ([#1044](../../issues/1044)); no charging state; not tried on hardware here |
+| WOBKEY Rainy75 V2 | 2.4 GHz receiver `36B0:3071` or USB cable `36B0:3075`: the read of WOBKEY's own driver, checked on the receiver by an owner ([#1126](../../issues/1126)); not tried on hardware here |
+| AULA SC580SE | 2.4 GHz receiver `248D:5B5F` or USB cable `248D:5B5E`: the read of AULA's driver, checked on the receiver by its owner ([#1124](../../issues/1124)); not tried on hardware here |
 | CHERRY MX 8.2 Xaga | `046A:01C3`: the MX 3.0S battery query, listed only when it gives a level; not tried on hardware here |
 | CHERRY MX 8.3 | USB cable `046A:01DA` (checked on hardware by [yanghuiloong](https://github.com/yanghuiloong), [PR #1050](../../pull/1050)) and "MX8.3 Dongle" `046A:01DB`: the MX 3.0S query on the same collection, listed only when it gives a level |
 | LAMZU on the "8K Dongle V2" | `37B0:002E`, the LAMZU feature query on the same collection; unconfirmed |

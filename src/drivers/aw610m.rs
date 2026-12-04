@@ -15,9 +15,11 @@ const VID: u16 = 0x0461;
 const PIDS: [(u16, &str); 2] = [(0x4E9D, "USB cable"), (0x4EC0, "2.4 GHz receiver")];
 const LEN: usize = 65;
 
-/// `(level, charging)` from a valid reply (report id included).
+/// `(level, charging)` from a valid reply, with or without the zero report id that
+/// `HidDev::read` drops.
 fn parse(r: &[u8]) -> Option<(i32, bool)> {
-    (r.len() >= 12 && r[..4] == [0, 0xC0, 0x0A, 0x04] && r[7] <= 1 && (1..=100).contains(&r[11])).then(|| (i32::from(r[11]), r[7] == 1))
+    let f = r.strip_prefix(&[0]).unwrap_or(r);
+    (f.len() >= 11 && f[..3] == [0xC0, 0x0A, 0x04] && f[6] <= 1 && (1..=100).contains(&f[10])).then(|| (i32::from(f[10]), f[6] == 1))
 }
 
 fn read(c: &HidColl) -> Option<(i32, bool)> {
@@ -60,5 +62,7 @@ mod tests {
         assert_eq!(parse(&[0, 0xC0, 0x0A, 0x04, 0, 1, 0x46, 0, 0, 0xF1, 2, 0x42]), Some((66, false)));
         assert_eq!(parse(&[0, 0xC0, 0x0A, 0x04, 0, 1, 0x46, 1, 0, 0xE2, 2, 0x43]), Some((67, true)));
         assert_eq!(parse(&[0, 0xC0, 0x0A, 0x03, 0, 1, 0xFA, 0x03, 0, 0, 0, 0]), None);
+        // As the driver receives it, without the report id.
+        assert_eq!(parse(&[0xC0, 0x0A, 0x04, 0, 1, 0x46, 0, 0, 0xF1, 2, 0x42]), Some((66, false)));
     }
 }

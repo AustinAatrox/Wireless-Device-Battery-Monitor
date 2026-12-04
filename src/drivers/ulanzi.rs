@@ -9,7 +9,11 @@
 //!   reply    55 <TEA>, decrypted: [0] & 1F = 01, [1] & 0F = 01, [2] = 02, [3] has bit 10,
 //!            [6..8] level in percent, [10] charging, [11] bit 2 = powered off
 //!
-//! Only this read is sent. Not tried on hardware here.
+//! Only this read is sent, and at most every ASK_EVERY: it restarts the keypad's standby timer
+//! (5 min by default), as its owner measured.
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
 use crate::device::{DeviceKind, DeviceStatus, PollContext};
 use crate::hid::HidDev;
 use crate::util::Deadline;
@@ -18,6 +22,9 @@ const VID: u16 = 0xFFF1;
 const PID: u16 = 0x00DD;
 const REPORT: u8 = 0x55;
 const REPLY_MS: u64 = 800;
+const ASK_EVERY: Duration = Duration::from_secs(15 * 60);
+/// When the keypad was last asked, and its answer with the time of it.
+static LAST: Mutex<Option<(Instant, u64, Option<Reply>)>> = Mutex::new(None);
 const KEY: [u32; 4] = [0xCAA5_BACA, 0xBC2A_8A6D, 0xCA5A_9EBA, 0x9BB8_8BCA];
 const DELTA: u32 = 0x9E37_79B9;
 
@@ -55,7 +62,7 @@ pub fn request() -> [u8; 64] {
     r
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Reply {
     /// level, charging
     Level(i32, bool),
@@ -99,6 +106,7 @@ pub fn poll(ctx: &mut PollContext) {
     }
     let colls = ctx.find(VID, PID, |c| c.page() == 0xFFFC && c.usage() == 0x0001 && c.in_len() == 64 && c.out_len() == 64);
     if colls.is_empty() {
+        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = None;
         return;
     }
     let base = DeviceStatus {
@@ -110,8 +118,19 @@ pub fn poll(ctx: &mut PollContext) {
         grace_sec: 600,
         ..Default::default()
     };
-    let status = match colls.first().and_then(HidDev::open).and_then(|d| read(&d)) {
-        Some(Reply::Level(percent, charging)) => DeviceStatus { percent, charging, ..base },
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let (at, reply) = match *last {
+        Some((asked, at, reply)) if asked.elapsed() < ASK_EVERY => (at, reply),
+        _ => {
+            let reply = colls.first().and_then(HidDev::open).and_then(|d| read(&d));
+            let at = crate::history::now_secs();
+            // A silent keypad is asked again at the next poll.
+            *last = reply.map(|r| (Instant::now(), at, Some(r)));
+            (at, reply)
+        }
+    };
+    let status = match reply {
+        Some(Reply::Level(percent, charging)) => DeviceStatus { percent, charging, measured_at: Some(at), ..base },
         _ => DeviceStatus { connected: false, ..base },
     };
     ctx.add(status, VID, PID);
