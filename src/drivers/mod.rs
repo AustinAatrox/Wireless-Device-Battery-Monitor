@@ -101,6 +101,7 @@ pub mod logitech_g533;
 pub mod logitech_g735;
 pub mod logitech_prox2;
 pub mod machenike;
+pub mod mad_g;
 pub mod maono;
 pub mod marshall;
 pub mod mchose;
