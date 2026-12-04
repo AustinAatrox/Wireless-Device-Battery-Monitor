@@ -480,3 +480,7 @@ Show the temperature beside the ring = 在圆环旁显示温度
 Turn red from = 变红温度
 Never = 从不
 Internet speed test (browser)... = 互联网测速（浏览器）...
+Keep last level for = 休眠/断联电量保留时长
+Driver default = 驱动默认
+6 hours = 6 小时
+48 hours = 48 小时

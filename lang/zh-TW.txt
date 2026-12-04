@@ -480,3 +480,7 @@ Show the temperature beside the ring = 在圓環旁顯示溫度
 Turn red from = 變紅溫度
 Never = 永不
 Internet speed test (browser)... = 網路測速（瀏覽器）...
+Keep last level for = 休眠/斷線電量保留時間
+Driver default = 驅動程式預設
+6 hours = 6 小時
+48 hours = 48 小時

@@ -480,3 +480,7 @@ Show the temperature beside the ring = แสดงอุณหภูมิข�
 Turn red from = เป็นสีแดงตั้งแต่
 Never = ไม่เลย
 Internet speed test (browser)... = ทดสอบความเร็วอินเทอร์เน็ต (ในเบราว์เซอร์)...
+Keep last level for = เก็บระดับล่าสุดไว้เป็นเวลา
+Driver default = ค่าเริ่มต้นของไดรเวอร์
+6 hours = 6 ชั่วโมง
+48 hours = 48 ชั่วโมง

@@ -480,3 +480,7 @@ Show the temperature beside the ring = Tampilkan suhu di samping cincin
 Turn red from = Merah mulai
 Never = Tidak pernah
 Internet speed test (browser)... = Uji kecepatan internet (di peramban)...
+Keep last level for = Simpan level terakhir selama
+Driver default = Bawaan driver
+6 hours = 6 jam
+48 hours = 48 jam

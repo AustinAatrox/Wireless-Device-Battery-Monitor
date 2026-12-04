@@ -480,3 +480,7 @@ Show the temperature beside the ring = Hőmérséklet a gyűrű mellett
 Turn red from = Piros ettől
 Never = Soha
 Internet speed test (browser)... = Internetsebesség-teszt (böngészőben)...
+Keep last level for = Utolsó töltöttség megtartása
+Driver default = Illesztőprogram alapértéke
+6 hours = 6 óra
+48 hours = 48 óra

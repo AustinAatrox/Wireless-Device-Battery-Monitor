@@ -480,3 +480,7 @@ Show the temperature beside the ring = Sıcaklığı halkanın yanında göster
 Turn red from = Kırmızı olma sıcaklığı
 Never = Asla
 Internet speed test (browser)... = İnternet hız testi (tarayıcıda)...
+Keep last level for = Son düzeyi şu süre sakla
+Driver default = Sürücü varsayılanı
+6 hours = 6 saat
+48 hours = 48 saat

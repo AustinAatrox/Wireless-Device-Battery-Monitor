@@ -480,3 +480,7 @@ Show the temperature beside the ring = 링 옆에 온도 표시
 Turn red from = 빨간색 시작 온도
 Never = 안 함
 Internet speed test (browser)... = 인터넷 속도 테스트(브라우저)...
+Keep last level for = 마지막 잔량 유지 시간
+Driver default = 드라이버 기본값
+6 hours = 6시간
+48 hours = 48시간

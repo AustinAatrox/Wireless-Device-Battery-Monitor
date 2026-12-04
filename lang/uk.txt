@@ -480,3 +480,7 @@ Show the temperature beside the ring = Показувати температур
 Turn red from = Червоним починаючи з
 Never = Ніколи
 Internet speed test (browser)... = Перевірити швидкість інтернету (у браузері)...
+Keep last level for = Зберігати останній заряд
+Driver default = Типово для драйвера
+6 hours = 6 годин
+48 hours = 48 годин

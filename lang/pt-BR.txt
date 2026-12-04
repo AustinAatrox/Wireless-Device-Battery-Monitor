@@ -480,3 +480,7 @@ Show the temperature beside the ring = Mostrar a temperatura ao lado do anel
 Turn red from = Vermelho a partir de
 Never = Nunca
 Internet speed test (browser)... = Teste de velocidade da internet (navegador)...
+Keep last level for = Manter o último nível por
+Driver default = Padrão do driver
+6 hours = 6 horas
+48 hours = 48 horas

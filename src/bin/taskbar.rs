@@ -388,6 +388,17 @@ const ID_PAUSE_IN_GAMES: usize = 250;
 const ID_CPU_REMOVE: usize = 251;
 /// "Mouse DPI on the hover card".
 const ID_MOUSE_DPI: usize = 252;
+/// How long to keep the last known battery level of a sleeping/disconnected device, in hours (0 = driver default).
+const KEEP_LEVEL_HOURS: [(u32, &str); 6] = [
+    (0, n_("Driver default")),
+    (1, n_("1 hour")),
+    (6, n_("6 hours")),
+    (24, n_("24 hours")),
+    (48, n_("48 hours")),
+    (168, n_("7 days")),
+];
+const KEEP_LEVEL_DEFAULT_HOURS: u32 = 0;
+const ID_KEEP_LEVEL_BASE: usize = 260;
 
 /// Widget positions (registry WidgetLeft): next to the clock, at the left end, right after the
 /// taskbar icons, right before them (centred icons), or where it was put with the mouse.
@@ -511,15 +522,17 @@ struct Tracked {
 }
 
 impl Tracked {
-    fn keep_after_missed_read(&mut self, present: bool, kept: bool) -> bool {
+    fn keep_after_missed_read(&mut self, present: bool, kept: bool, keep_hours: u32) -> bool {
+        let age = self.seen.elapsed().as_secs();
         let status = &mut self.status;
-        let missing = batteryhub::device::missing_device(status.hw, present, status.grace_sec, self.seen.elapsed().as_secs(), MIN_GRACE_SEC);
+        let missing = batteryhub::device::missing_device(status.hw, present, status.grace_sec, age, MIN_GRACE_SEC);
+        let retained = retain_asleep_on_disconnect(status.hw, present, age, keep_hours, status.is_system(), status.key.starts_with("demo:"));
         status.awaiting_report = missing == Missing::Asleep && status.retry_on_silent_read && !status.asleep;
         if status.awaiting_report {
             return true;
         }
         match missing {
-            Missing::Remove if !kept => false,
+            Missing::Remove if !kept && !retained => false,
             Missing::Remove | Missing::Asleep => {
                 status.asleep = true;
                 true
@@ -816,6 +829,8 @@ struct App {
     segment_tries: (i32, u32),
     /// Keys of the devices with "Keep on the taskbar when disconnected".
     kept: HashSet<String>,
+    /// Hours to keep the last known battery level of a sleeping/disconnected device (0 = driver default).
+    keep_hours: u32,
     /// Keys of the devices with "Show on the taskbar" turned off.
     hidden: HashSet<String>,
     /// Notification latch and the devices waiting for the shared tray notification icon.
@@ -6944,7 +6959,7 @@ impl App {
                 return true;
             }
             let present = batteryhub::device::hid_device_present(&t.status);
-            t.keep_after_missed_read(present, self.kept.contains(k))
+            t.keep_after_missed_read(present, self.kept.contains(k), self.keep_hours)
         });
         for id in ids {
             self.offline_hw.remove(id);
@@ -6975,8 +6990,18 @@ impl App {
                     self.offline_hw.insert(hw);
                 }
                 match self.devices.get_mut(&s.key) {
-                    // Kept on the taskbar: dimmed, with the level it had.
-                    Some(t) if self.kept.contains(&s.key) => {
+                    // Kept on the taskbar or within the retention time: dimmed, with the level it had.
+                    Some(t)
+                        if self.kept.contains(&s.key)
+                            || retain_asleep_on_disconnect(
+                                t.status.hw,
+                                t.status.hw.is_none_or(|_| batteryhub::device::hid_device_present(&t.status)),
+                                t.seen.elapsed().as_secs(),
+                                self.keep_hours,
+                                t.status.is_system(),
+                                s.key.starts_with("demo:"),
+                            ) =>
+                    {
                         t.status.asleep = true;
                         t.status.awaiting_report = false;
                     }
@@ -7588,7 +7613,7 @@ impl App {
                 return true;
             }
             let present = batteryhub::device::hid_device_present(&t.status);
-            t.keep_after_missed_read(present, self.kept.contains(k))
+            t.keep_after_missed_read(present, self.kept.contains(k), self.keep_hours)
         });
         self.offline_hw.clear();
         self.vibrations.clear_deadlines();
@@ -7801,6 +7826,7 @@ impl App {
         self.text_bold = batteryhub::util::reg_get_dword(SETTINGS_KEY, "TextBold").unwrap_or(0) != 0;
         self.connection_icons = batteryhub::util::reg_get_dword(SETTINGS_KEY, "ConnectionIcons").unwrap_or(0) != 0;
         self.voice_enabled = batteryhub::util::reg_get_dword(SETTINGS_KEY, "LowBatterySound").unwrap_or(0) != 0;
+        self.keep_hours = keep_level_hours();
         settings::ORDER_LOCKED.store(self.lock_order, std::sync::atomic::Ordering::Relaxed);
         self.hide_empty = batteryhub::util::reg_get_dword(SETTINGS_KEY, "HideWhenEmpty").unwrap_or(0) != 0;
         let enabled = |name| batteryhub::util::reg_get_dword(SETTINGS_KEY, name).unwrap_or(0) != 0;
@@ -8120,6 +8146,26 @@ fn set_language(code: &str) {
 
 fn refresh_minutes() -> u32 {
     batteryhub::util::reg_get_dword(SETTINGS_KEY, "RefreshMinutes").filter(|m| INTERVALS.iter().any(|(v, _)| v == m)).unwrap_or(1)
+}
+
+fn keep_level_hours() -> u32 {
+    batteryhub::util::reg_get_dword(SETTINGS_KEY, "KeepLastLevelHours")
+        .filter(|h| KEEP_LEVEL_HOURS.iter().any(|(v, _)| v == h))
+        .unwrap_or(KEEP_LEVEL_DEFAULT_HOURS)
+}
+
+fn retain_asleep_on_disconnect(
+    hw: Option<(u16, u16)>,
+    hw_present: bool,
+    age_sec: u64,
+    keep_hours: u32,
+    is_system: bool,
+    is_demo: bool,
+) -> bool {
+    if keep_hours == 0 || is_system || is_demo || (hw.is_some() && !hw_present) {
+        return false;
+    }
+    age_sec < u64::from(keep_hours) * 3600
 }
 
 /// Refresh when a device connects or disconnects (default on). Read from the registry once and
@@ -9045,6 +9091,16 @@ unsafe fn show_menu(from: Option<HWND>) {
                     let _ = AppendMenuW(settings_menu, MF_STRING | MF_POPUP, sub.0 as usize, &windows::core::HSTRING::from(tr("Refresh battery every")));
                     icons.set(settings_menu, n as u32, true, ui::glyph::HISTORY);
                 }
+                if let Ok(sub) = CreatePopupMenu() {
+                    let current = keep_level_hours();
+                    for (j, (hours, label)) in KEEP_LEVEL_HOURS.iter().enumerate() {
+                        let check = if *hours == current { MF_CHECKED } else { MF_UNCHECKED };
+                        let _ = AppendMenuW(sub, MF_STRING | check, ID_KEEP_LEVEL_BASE + j, &windows::core::HSTRING::from(tr(label)));
+                    }
+                    let n = GetMenuItemCount(Some(settings_menu));
+                    let _ = AppendMenuW(settings_menu, MF_STRING | MF_POPUP, sub.0 as usize, &windows::core::HSTRING::from(tr("Keep last level for")));
+                    icons.set(settings_menu, n as u32, true, ui::glyph::HISTORY);
+                }
                 let on_change = if refresh_on_change() { MF_CHECKED } else { MF_UNCHECKED };
                 let _ = AppendMenuW(settings_menu, MF_STRING | on_change, ID_ON_CHANGE, &windows::core::HSTRING::from(tr("Refresh when a device connects or disconnects")));
                 icons.set(settings_menu, ID_ON_CHANGE as u32, false, ui::glyph::USB);
@@ -9565,6 +9621,11 @@ unsafe fn show_menu(from: Option<HWND>) {
                     let minutes = INTERVALS[id - ID_INTERVAL_BASE].0;
                     save_dword("RefreshMinutes", minutes);
                     SetTimer(Some(main), TIMER_POLL, minutes * 60_000, None);
+                }
+                id if (ID_KEEP_LEVEL_BASE..ID_KEEP_LEVEL_BASE + KEEP_LEVEL_HOURS.len()).contains(&id) => {
+                    let hours = KEEP_LEVEL_HOURS[id - ID_KEEP_LEVEL_BASE].0;
+                    save_dword("KeepLastLevelHours", hours);
+                    with_app(|a| a.keep_hours = hours);
                 }
                 id if id >= settings::MERGE_ID_BASE => {
                     if let Some((dev, target)) = settings::decode_merge_id(id)
@@ -12022,7 +12083,7 @@ mod tests {
         assert!(app.quick_hardware().is_empty());
 
         let tracked = app.devices.get_mut(key).unwrap();
-        assert!(tracked.keep_after_missed_read(true, false));
+        assert!(tracked.keep_after_missed_read(true, false, 0));
         assert!(!tracked.status.asleep);
         assert!(tracked.status.awaiting_report);
         assert!(!tracked.status.has_live_state());
@@ -12035,7 +12096,7 @@ mod tests {
         let tracked = app.devices.get_mut(key).unwrap();
         assert_eq!((tracked.status.percent, tracked.status.measured_at), (73, Some(43)));
         assert!(tracked.status.has_live_state());
-        assert!(!tracked.keep_after_missed_read(false, false));
+        assert!(!tracked.keep_after_missed_read(false, false, 0));
         assert!(app.quick_hardware().is_empty());
     }
 
@@ -12221,5 +12282,22 @@ mod tests {
         MASKS.with(|c| assert!(c.borrow().1 <= MASK_CACHE_BYTES));
         drop(fonts);
         MASKS.with(|c| assert!(c.borrow().0.is_empty()));
+    }
+
+    #[test]
+    fn keep_last_level_duration_covers_sleep_and_disconnects() {
+        let rx = Some((0x373B, 0x11D9));
+        // Sleeping 2.4 GHz mouse on a plugged receiver stays retained for 24h, expires at 24h.
+        assert!(retain_asleep_on_disconnect(rx, true, 23 * 3600, 24, false, false));
+        assert!(!retain_asleep_on_disconnect(rx, true, 24 * 3600, 24, false, false));
+        // Unplugged USB receiver/cable is still removed immediately.
+        assert!(!retain_asleep_on_disconnect(rx, false, 10, 24, false, false));
+        // Bluetooth/BLE devices without a USB receiver stay retained for the configured duration.
+        assert!(retain_asleep_on_disconnect(None, false, 47 * 3600, 48, false, false));
+        assert!(retain_asleep_on_disconnect(None, false, 6 * 86_400, 168, false, false));
+        // Driver default (0), system sensors, and demo devices are never retained here.
+        assert!(!retain_asleep_on_disconnect(None, false, 10, 0, false, false));
+        assert!(!retain_asleep_on_disconnect(None, false, 10, 24, true, false));
+        assert!(!retain_asleep_on_disconnect(None, false, 10, 24, false, true));
     }
 }
