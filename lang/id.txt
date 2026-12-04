@@ -18,6 +18,7 @@ A new update is available:\n\n        {current}  ->  {new}\n\nDo you want to upd
 All monitors = Semua monitor
 Apr = Apr
 Asleep = Tidur
+Battery reading not updated = Level baterai belum diperbarui
 Aug = Agu
 Automatic update check is on.\n\nBatteryHub looks for a new version only when it starts (at sign-in or when you start it), not while it runs. When there is one, it asks you whether to update (or, with "Install updates silently", installs it in the background). = Pemeriksaan pembaruan otomatis aktif.\n\nBatteryHub mencari versi baru hanya saat dimulai (saat masuk atau saat Anda membukanya), tidak selama berjalan. Jika ada, BatteryHub akan menanyakan apakah Anda ingin memperbarui (atau, dengan "Pasang pembaruan secara diam-diam", memasangnya di latar belakang).
 Automatically check for updates = Periksa pembaruan secara otomatis

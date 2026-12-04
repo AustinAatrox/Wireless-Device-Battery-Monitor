@@ -18,6 +18,7 @@ A new update is available:\n\n        {current}  ->  {new}\n\nDo you want to upd
 All monitors = ทุกจอภาพ
 Apr = เม.ย.
 Asleep = พักเครื่อง
+Battery reading not updated = ยังไม่ได้อัปเดตระดับแบตเตอรี่
 Aug = ส.ค.
 Automatic update check is on.\n\nBatteryHub looks for a new version only when it starts (at sign-in or when you start it), not while it runs. When there is one, it asks you whether to update (or, with "Install updates silently", installs it in the background). = เปิดการตรวจหาอัปเดตอัตโนมัติแล้ว\n\nBatteryHub จะตรวจหาเวอร์ชันใหม่เฉพาะตอนเริ่มทำงาน (ตอนลงชื่อเข้าใช้หรือเมื่อคุณเปิดโปรแกรม) ไม่ใช่ระหว่างทำงาน หากมีเวอร์ชันใหม่ จะถามว่าต้องการอัปเดตหรือไม่ (หรือหากเปิด "ติดตั้งอัปเดตแบบเงียบ" จะติดตั้งในเบื้องหลัง)
 Automatically check for updates = ตรวจหาอัปเดตโดยอัตโนมัติ

@@ -16,7 +16,7 @@ use std::time::Instant;
 
 use batteryhub::alerts::{self, PlaybackError};
 use batteryhub::cardfx::{BlurScratch, CardBg, CardContent, DpiHit, Layer, compose_card};
-use batteryhub::device::{DpiState, Missing, TemperatureUnit};
+use batteryhub::device::{AWAITING_REPORT_LABEL, DpiState, Missing, TemperatureUnit};
 use batteryhub::i18n::{n_, tr, trf};
 use batteryhub::settings;
 use batteryhub::stats::fmt_hours;
@@ -507,6 +507,25 @@ struct Tracked {
     seen: Instant,
     /// The name the device reports (status.name is the user's name for it, if it has one).
     reported: String,
+}
+
+impl Tracked {
+    fn keep_after_missed_read(&mut self, present: bool, kept: bool) -> bool {
+        let status = &mut self.status;
+        let missing = batteryhub::device::missing_device(status.hw, present, status.grace_sec, self.seen.elapsed().as_secs(), MIN_GRACE_SEC);
+        status.awaiting_report = missing == Missing::Asleep && status.retry_on_silent_read && !status.asleep;
+        if status.awaiting_report {
+            return true;
+        }
+        match missing {
+            Missing::Remove if !kept => false,
+            Missing::Remove | Missing::Asleep => {
+                status.asleep = true;
+                true
+            }
+            Missing::Keep => true,
+        }
+    }
 }
 
 /// Ring power states, in the order the bolt colour moves through them.
@@ -2901,7 +2920,7 @@ impl App {
             let kept = self.dev_look(&d.key);
             let lowest = lowest_bud(d).filter(|_| kept.buds == settings::BudsStyle::Lowest);
             let d = lowest.as_ref().unwrap_or(d);
-            let alpha = if d.asleep { 120 } else { 255 };
+            let alpha = if d.asleep || d.awaiting_report { 120 } else { 255 };
             // Red at or below this device's own warning level (right-click menu, default 15%);
             // earbuds by each bud's own level. The icon too when the device's menu asks for it.
             // The system sensors have no battery: their percent is the load, never "low".
@@ -5321,7 +5340,7 @@ impl App {
         let now = batteryhub::history::now_secs();
         let gap = batteryhub::history::gap_limit(refresh_minutes());
         for s in fresh {
-            if s.connected && !s.asleep && s.percent >= 0 && !s.key.starts_with("demo:") && !settings::battery_only(SETTINGS_KEY, &s.key) {
+            if s.has_live_state() && s.percent >= 0 && !s.key.starts_with("demo:") && !settings::battery_only(SETTINGS_KEY, &s.key) {
                 self.history.record(&s.key, now, s.percent, s.charging, s.is_full(), gap);
                 if let Some(b) = s.buds {
                     for (side, level, charging) in [("L", b.left, b.left_charging), ("R", b.right, b.right_charging)] {
@@ -5415,7 +5434,7 @@ impl App {
         );
         let reading = if d.is_system() { self.sensor_seq } else { 0 };
         let temperature = d.temp.map(|celsius| (celsius, self.temperature_unit));
-        batteryhub::util::fnv1a(&format!("{text}|{reading}|{age:?}|{temperature:?}|{}", d.is_charging_estimated())) as u64
+        batteryhub::util::fnv1a(&format!("{text}|{reading}|{age:?}|{temperature:?}|{}|{}", d.is_charging_estimated(), d.awaiting_report)) as u64
     }
 
     /// The card's content for `d`: from the cache when nothing changed, else drawn again.
@@ -5665,8 +5684,10 @@ impl App {
         let track = if light { rgb(214, 214, 214) } else { rgb(80, 80, 80) };
         let grid = if light { rgb(200, 200, 200) } else { rgb(84, 84, 84) };
         let th = settings::threshold(SETTINGS_KEY, &d.key);
-        let low = d.percent >= 0 && d.percent <= th && !d.charging;
-        let accent = if low {
+        let low = d.percent >= 0 && d.percent <= th && !d.charging && !d.awaiting_report;
+        let accent = if d.awaiting_report {
+            dim
+        } else if low {
             ui::low_color(light)
         } else if light {
             rgb(16, 124, 16)
@@ -5742,14 +5763,14 @@ impl App {
         } else {
             (big, 0)
         };
-        cv.draw(&big, pad, y + dy, if low { accent } else { fg }, 255);
+        cv.draw(&big, pad, y + dy, if low || d.awaiting_report { accent } else { fg }, 255);
         let age_x = pad + big.w + px(12.0);
         if let Some(label) = age.and_then(|text| card_age_mask(text, small_f, light, w - pad - age_x)) {
             cv.draw(&label, age_x, y + dy + (big.h - label.h) / 2, dim, 255);
         }
         y += px(40.0);
         let series = self.history.series(&d.key);
-        let read_now = d.connected && !d.asleep && d.percent >= 0;
+        let read_now = d.has_live_state() && d.percent >= 0;
         let st = batteryhub::stats::compute(&series, read_now.then_some((d.percent, d.charging)));
         // Rate of the forecast: down on battery, up while charging (none when full or not read).
         let est = if !read_now || d.is_full() {
@@ -5787,18 +5808,26 @@ impl App {
 
         // Connection and state.
         let mut line = tr(&d.via);
-        if d.charging {
-            line.push_str(&format!(" · {}", if d.full { tr("Full") } else { tr("Charging") }));
-        } else if d.asleep {
-            line.push_str(&format!(" · {}", tr("Asleep")));
-        } else if d.is_charging_estimated() {
-            line.push_str(&format!(" · {}", if d.shows_full() { tr("Full") } else { tr("Charging") }));
+        if !d.awaiting_report {
+            if d.charging {
+                line.push_str(&format!(" · {}", if d.full { tr("Full") } else { tr("Charging") }));
+            } else if d.asleep {
+                line.push_str(&format!(" · {}", tr("Asleep")));
+            } else if d.is_charging_estimated() {
+                line.push_str(&format!(" · {}", if d.shows_full() { tr("Full") } else { tr("Charging") }));
+            }
         }
         let via = mask(&line, small_f, light);
         cv.draw(&via, pad, y, dim, 255);
         // Whatever comes under the connection line starts below the text's real height, not
         // at a fixed offset: the small font is taller than the old line pitch at some scales.
         let mut below = y + via.h;
+        if d.awaiting_report {
+            let state = mask(&tr(AWAITING_REPORT_LABEL), small_f, light);
+            y = below + px(2.0);
+            cv.draw(&state, pad, y, dim, 255);
+            below = y + state.h;
+        }
         // The spare battery in the headset's dock, when there is one.
         if let Some(dock) = d.dock_text() {
             let t = mask(&trf("Dock battery: {dock}", &[("dock", &dock)]), small_f, light);
@@ -5808,7 +5837,7 @@ impl App {
         }
         // The DPI stages the mouse keeps on board: one chip per stage, the stage in use
         // highlighted. A left click switches to that stage, a right click changes its DPI.
-        if let Some(dpi) = d.dpi.as_ref().filter(|dpi| d.connected && !d.asleep && !dpi.stages.is_empty()) {
+        if let Some(dpi) = d.dpi.as_ref().filter(|dpi| d.has_live_state() && !dpi.stages.is_empty()) {
             let chip_h = px(26.0);
             y = below + px(8.0);
             let label = mask(&tr("DPI"), small_f, light);
@@ -6779,6 +6808,7 @@ impl App {
             let s = &t.status;
             let hw = s.hw?;
             (s.asleep
+                || s.awaiting_report
                 || matches!(s.kind, DeviceKind::Headset | DeviceKind::Earbuds)
                 || batteryhub::drivers::mchose_modern::is_receiver(hw.0, hw.1))
                 .then_some(hw)
@@ -6827,7 +6857,7 @@ impl App {
         }
         // Prefer a live reading with a level, then power, over an asleep / unknown one.
         let rank = |s: &DeviceStatus| -> (u8, u8) {
-            let live = if s.connected && !s.asleep && s.percent >= 0 { 2 } else if s.connected { 1 } else { 0 };
+            let live = if s.has_live_state() && s.percent >= 0 { 2 } else if s.connected { 1 } else { 0 };
             (live, u8::from(s.charging || s.full))
         };
         let mut best: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
@@ -6869,7 +6899,7 @@ impl App {
                 lost |= !s.connected;
                 return true;
             }
-            s.connected && !s.asleep && s.percent >= 0
+            s.has_live_state() && s.percent >= 0
         });
         self.pending_change |= lost;
     }
@@ -6890,18 +6920,7 @@ impl App {
                 return true;
             }
             let present = batteryhub::device::hid_device_present(&t.status);
-            match batteryhub::device::missing_device(Some(hw), present, t.status.grace_sec, t.seen.elapsed().as_secs(), MIN_GRACE_SEC) {
-                Missing::Remove if self.kept.contains(k) => {
-                    t.status.asleep = true;
-                    true
-                }
-                Missing::Remove => false,
-                Missing::Asleep => {
-                    t.status.asleep = true;
-                    true
-                }
-                Missing::Keep => true,
-            }
+            t.keep_after_missed_read(present, self.kept.contains(k))
         });
         for id in ids {
             self.offline_hw.remove(id);
@@ -6933,7 +6952,10 @@ impl App {
                 }
                 match self.devices.get_mut(&s.key) {
                     // Kept on the taskbar: dimmed, with the level it had.
-                    Some(t) if self.kept.contains(&s.key) => t.status.asleep = true,
+                    Some(t) if self.kept.contains(&s.key) => {
+                        t.status.asleep = true;
+                        t.status.awaiting_report = false;
+                    }
                     _ => {
                         self.devices.remove(&s.key);
                     }
@@ -6987,7 +7009,8 @@ impl App {
         // The dashboard lists every device with saved history, also the ones not here now.
         for s in fresh.iter().filter(|s| s.connected && !s.key.starts_with("demo:")) {
             let reported = self.devices.get(&s.key).map(|t| t.reported.clone()).unwrap_or_else(|| s.name.clone());
-            let line = batteryhub::dashboard::encode_status(&DeviceStatus { connected: false, percent: -1, ..s.clone() }, &reported);
+            let saved = DeviceStatus { connected: false, percent: -1, measured_at: None, awaiting_report: false, ..s.clone() };
+            let line = batteryhub::dashboard::encode_status(&saved, &reported);
             let sig = (s.name.clone(), s.kind as u8, s.via.clone());
             if self.known_saved.get(&s.key) != Some(&sig) && settings::set_known(SETTINGS_KEY, &s.key, &line) {
                 self.known_saved.insert(s.key.clone(), sig);
@@ -7517,8 +7540,8 @@ impl App {
         let keys: HashSet<String> = fresh.iter().map(|s| s.key.clone()).collect();
         // A device missing from this read:
         //  * read through a receiver / cable that is gone (unplugged): removed at once;
-        //  * read through hardware that is still there: the device itself sleeps or missed one
-        //    answer - keep the last value (dimmed while it sleeps) for its grace period;
+        //  * read through hardware that is still there: keep the last value for its grace
+        //    period. Silence can mean sleep or, for passive reports, a read to retry;
         //  * Bluetooth / BLE / XInput devices are only reported while connected, so missing
         //    means disconnected: removed at once.
         self.devices.retain(|k, t| {
@@ -7529,18 +7552,7 @@ impl App {
                 return true;
             }
             let present = batteryhub::device::hid_device_present(&t.status);
-            match batteryhub::device::missing_device(t.status.hw, present, t.status.grace_sec, t.seen.elapsed().as_secs(), MIN_GRACE_SEC) {
-                Missing::Remove if self.kept.contains(k) => {
-                    t.status.asleep = true;
-                    true
-                }
-                Missing::Remove => false,
-                Missing::Asleep => {
-                    t.status.asleep = true;
-                    true
-                }
-                Missing::Keep => true,
-            }
+            t.keep_after_missed_read(present, self.kept.contains(k))
         });
         self.offline_hw.clear();
         self.vibrations.clear_deadlines();
@@ -10121,7 +10133,9 @@ fn sensor_rows(mut readings: Vec<DeviceStatus>, order: &[String], ring: bool) ->
 fn tip_of(d: &DeviceStatus, units: TemperatureUnit) -> String {
     let level = d.level_in(units);
     let numeric = level.ends_with('%');
-    let state = if d.asleep {
+    let state = if d.awaiting_report {
+        format!(" ({})", tr(AWAITING_REPORT_LABEL))
+    } else if d.asleep {
         format!(" ({})", tr("asleep"))
     } else if d.shows_full() && numeric {
         format!(" ({})", tr("full"))
@@ -11852,6 +11866,43 @@ mod tests {
         // Plugging in and unplugging changes the same receiver's status, not its eligibility.
         app.devices.get_mut("a7").unwrap().status.charging = true;
         assert_eq!(app.quick_hardware(), expected);
+    }
+
+    #[test]
+    fn a_missed_push_report_keeps_the_last_measurement_and_retries() {
+        let mut app = App { forgot_at: batteryhub::history::now_secs(), ..Default::default() };
+        let hw = (0x24AE, 0x1464);
+        let key = "demo:rapoo";
+        let seen = Instant::now();
+        let reading = DeviceStatus {
+            key: key.into(),
+            kind: DeviceKind::Mouse,
+            hw: Some(hw),
+            percent: 74,
+            measured_at: Some(42),
+            grace_sec: 1800,
+            retry_on_silent_read: true,
+            ..Default::default()
+        };
+        app.devices.insert(key.into(), Tracked { status: reading.clone(), seen, reported: String::new() });
+        assert!(app.quick_hardware().is_empty());
+
+        let tracked = app.devices.get_mut(key).unwrap();
+        assert!(tracked.keep_after_missed_read(true, false));
+        assert!(!tracked.status.asleep);
+        assert!(tracked.status.awaiting_report);
+        assert!(!tracked.status.has_live_state());
+        assert_eq!((tracked.status.percent, tracked.status.measured_at, tracked.seen), (74, Some(42), seen));
+        assert!(tip_of(&tracked.status, TemperatureUnit::default()).contains(&tr(AWAITING_REPORT_LABEL)));
+        assert_eq!(app.quick_hardware(), HashSet::from([hw]));
+
+        let next = DeviceStatus { percent: 73, measured_at: Some(43), ..reading };
+        app.on_quick_result(vec![next], &[hw]);
+        let tracked = app.devices.get_mut(key).unwrap();
+        assert_eq!((tracked.status.percent, tracked.status.measured_at), (73, Some(43)));
+        assert!(tracked.status.has_live_state());
+        assert!(!tracked.keep_after_missed_read(false, false));
+        assert!(app.quick_hardware().is_empty());
     }
 
     #[test]

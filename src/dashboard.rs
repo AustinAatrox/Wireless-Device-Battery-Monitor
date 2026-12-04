@@ -19,7 +19,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, Tr
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
-use crate::device::{DeviceKind, DeviceStatus};
+use crate::device::{AWAITING_REPORT_LABEL, DeviceKind, DeviceStatus};
 use crate::gui::{self, Buffer, Face, Fonts, Hits, Theme, Tween, rect};
 use crate::history::{self, Point};
 use crate::i18n::{n_, tr, trf};
@@ -115,6 +115,8 @@ pub fn encode_status(s: &DeviceStatus, reported: &str) -> String {
         buds,
         s.dock_percent.map(|p| p.to_string()).unwrap_or_default(),
         (s.is_charging_estimated() as u8).to_string(),
+        (s.awaiting_report as u8).to_string(),
+        s.measured_at.map(|at| at.to_string()).unwrap_or_default(),
     ]
     .join(&SEP.to_string())
 }
@@ -153,6 +155,8 @@ pub fn decode_status(line: &str) -> Option<(DeviceStatus, String)> {
         level_text: f[7].into(),
         charging: f[8] == "1",
         charging_estimated: f.get(16) == Some(&"1"),
+        awaiting_report: f.get(17) == Some(&"1"),
+        measured_at: f.get(18).and_then(|at| at.parse().ok()),
         full: f[9] == "1",
         asleep: f[10] == "1",
         connected: f[11] == "1",
@@ -543,7 +547,7 @@ impl Dash {
     }
 
     fn recompute(&mut self) {
-        let current = (self.status.connected && !self.status.asleep).then_some((self.status.percent, self.status.charging && !self.status.is_full()));
+        let current = self.status.has_live_state().then_some((self.status.percent, self.status.charging && !self.status.is_full()));
         self.stats = stats::compute(&self.series, current);
         self.dirty = true;
     }
@@ -692,7 +696,7 @@ impl Dash {
             } else {
                 b.text(&s.kind.glyph().to_string(), gf, ic, icon_r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             }
-            let c = if !s.connected || s.asleep {
+            let c = if !s.has_live_state() {
                 t.faint
             } else if sel {
                 t.text
@@ -762,7 +766,9 @@ impl Dash {
         let low = crate::settings::is_low(&d, crate::settings::threshold(SETTINGS_KEY, &d.key));
         let threshold = crate::settings::threshold(SETTINGS_KEY, &d.key);
         let level_colour = |percent: i32, charging: bool| {
-            if charging {
+            if d.awaiting_report {
+                t.faint
+            } else if charging {
                 t.blue
             } else if percent <= threshold {
                 t.red
@@ -801,7 +807,7 @@ impl Dash {
         let big = self.fonts.get(self.px(34.0), 600, Face::Display);
         let level = d.level();
         let lw = b.measure(&level, big).cx;
-        let level_c = if !d.connected {
+        let level_c = if !d.connected || d.awaiting_report {
             t.faint
         } else if low {
             t.red
@@ -812,10 +818,10 @@ impl Dash {
         let (state, state_c) = state_label(&d, &t);
         let small = self.fonts.get(self.px(13.0), 400, Face::Text);
         let sw = b.measure(&state, small).cx;
-        let chip_w = sw + self.px(20.0);
+        let chip_w = (sw + self.px(20.0)).min((right - x - self.px(100.0)).max(self.px(80.0)));
         let chip_y = top + self.px(42.0);
         b.rrect((right - chip_w) as f32, chip_y as f32, chip_w as f32, self.px(22.0) as f32, self.px(11.0) as f32, gui::mix(t.card, state_c, 0.18), 1.0);
-        b.text(&state, small, state_c, rect(right - chip_w, chip_y, chip_w, self.px(22.0)), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        b.text(&state, small, state_c, rect(right - chip_w, chip_y, chip_w, self.px(22.0)), DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         // Level bar under the number; earbuds get one per bud, with its side and level.
         let bar_w = self.px(150.0).max(lw);
         let bar_y = chip_y + self.px(32.0);
@@ -843,6 +849,13 @@ impl Dash {
                 let c = if low && label.is_empty() { t.red } else { level_colour(*percent, *charging) };
                 b.rrect(bx as f32, by as f32, fill, self.px(6.0) as f32, self.px(3.0) as f32, c, 1.0);
             }
+        }
+        let measured = d.measured_at.filter(|_| d.awaiting_report);
+        if let Some(at) = measured {
+            let age = fmt_ago(at, history::now_secs());
+            let label = trf("measured {age}", &[("age", &age)]);
+            let room = bar_w.max(chip_w);
+            b.text(&label, small, t.dim, rect(right - room, bar_y + self.px(11.0), room, self.px(18.0)), DT_RIGHT | DT_SINGLELINE | DT_END_ELLIPSIS);
         }
         // Name, then what and how it is connected.
         let name_room = right - bar_w.max(chip_w) - self.px(24.0) - x;
@@ -900,7 +913,7 @@ impl Dash {
             b.text(&label, rf, t.red, dr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             self.hits.add(dr, ID_DELETE);
         }
-        top + self.px(96.0)
+        top + self.px(if measured.is_some() { 110.0 } else { 96.0 })
     }
 
     fn tabs(&mut self, b: &mut Buffer, pad: i32, y: i32, w: i32) -> i32 {
@@ -986,6 +999,9 @@ impl Dash {
         if !d.connected {
             return (None, tr("The device is not connected."));
         }
+        if d.awaiting_report {
+            return (None, tr(AWAITING_REPORT_LABEL));
+        }
         if d.is_full() {
             return (Some(tr("Full")), tr("On power and fully charged."));
         }
@@ -1046,7 +1062,7 @@ impl Dash {
             (
                 '\u{E945}',
                 tr("Last charged"),
-                if self.status.charging { Some(tr("Now")) } else { st.last_charged.map(|t| fmt_ago(t, now)) },
+                if self.status.charging && !self.status.awaiting_report { Some(tr("Now")) } else { st.last_charged.map(|t| fmt_ago(t, now)) },
                 st.last_charged
                     .map(|t| trf("Charge ended {when}.", &[("when", &fmt_when(t, now))]))
                     .unwrap_or_else(|| tr("No charge recorded in the last 7 days.")),
@@ -1518,6 +1534,8 @@ fn state_label_en(d: &DeviceStatus, t: &Theme) -> (&'static str, COLORREF) {
         (n_("Disconnected"), t.faint)
     } else if d.asleep {
         (n_("Asleep"), t.faint)
+    } else if d.awaiting_report {
+        (AWAITING_REPORT_LABEL, t.faint)
     } else if d.shows_full() {
         (n_("Fully charged"), t.green)
     } else if d.charging || d.is_charging_estimated() {
@@ -2056,10 +2074,29 @@ mod tests {
         assert!(!d.is_full());
         assert!(d.shows_full());
 
-        let (old, _) = line.rsplit_once(SEP).unwrap();
-        assert!(!decode_status(old).unwrap().0.is_charging_estimated());
+        let old = line.split(SEP).take(16).collect::<Vec<_>>().join(&SEP.to_string());
+        assert!(!decode_status(&old).unwrap().0.is_charging_estimated());
         let asleep = DeviceStatus { asleep: true, ..s };
         assert!(!decode_status(&encode_status(&asleep, "")).unwrap().0.is_charging_estimated());
+    }
+
+    #[test]
+    fn cached_reading_and_measurement_time_round_trip() {
+        let s = DeviceStatus {
+            key: "rapoo:1464".into(),
+            percent: 71,
+            charging: true,
+            awaiting_report: true,
+            measured_at: Some(42),
+            ..Default::default()
+        };
+        let line = encode_status(&s, "");
+        let d = decode_status(&line).unwrap().0;
+        assert_eq!((d.percent, d.awaiting_report, d.measured_at), (71, true, Some(42)));
+        assert!(!d.shows_charging());
+        let old = line.split(SEP).take(17).collect::<Vec<_>>().join(&SEP.to_string());
+        let d = decode_status(&old).unwrap().0;
+        assert_eq!((d.percent, d.awaiting_report, d.measured_at), (71, false, None));
     }
 
     #[test]

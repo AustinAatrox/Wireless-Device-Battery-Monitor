@@ -87,9 +87,9 @@ pub fn bolt_color(s: &DeviceStatus, light: bool) -> Option<COLORREF> {
 }
 
 /// Colour of a battery level: red when low (per-device `threshold`), green while charging, blue
-/// when full, grey when asleep, otherwise `normal`.
+/// when full, grey for cached levels, otherwise `normal`.
 pub fn level_color(s: &DeviceStatus, light: bool, normal: COLORREF, threshold: i32) -> COLORREF {
-    if s.asleep || !s.connected {
+    if s.awaiting_report || s.asleep || !s.connected {
         return if light { rgb(140, 140, 140) } else { rgb(130, 130, 130) };
     }
     if let Some(c) = bolt_color(s, light) {

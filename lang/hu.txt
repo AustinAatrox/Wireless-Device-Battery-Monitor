@@ -18,6 +18,7 @@ A new update is available:\n\n        {current}  ->  {new}\n\nDo you want to upd
 All monitors = Minden monitor
 Apr = ápr.
 Asleep = Alvó
+Battery reading not updated = Az akkumulátorszint még nem frissült
 Aug = aug.
 Automatic update check is on.\n\nBatteryHub looks for a new version only when it starts (at sign-in or when you start it), not while it runs. When there is one, it asks you whether to update (or, with "Install updates silently", installs it in the background). = Az automatikus frissítéskeresés be van kapcsolva.\n\nA BatteryHub csak induláskor keres új verziót (bejelentkezéskor vagy amikor elindítod), futás közben nem. Ha talál egyet, megkérdezi, hogy frissítsen-e (vagy a „Frissítések csendes telepítése” beállítással a háttérben telepíti).
 Automatically check for updates = Frissítések automatikus keresése
