@@ -479,3 +479,4 @@ The processor temperature helper or its driver could not be removed. = Das Hilfs
 Show the temperature beside the ring = Temperatur neben dem Ring anzeigen
 Turn red from = Rot ab
 Never = Nie
+Internet speed test (browser)... = Internet-Geschwindigkeitstest (im Browser)...

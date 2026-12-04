@@ -479,3 +479,4 @@ The processor temperature helper or its driver could not be removed. = A process
 Show the temperature beside the ring = Hőmérséklet a gyűrű mellett
 Turn red from = Piros ettől
 Never = Soha
+Internet speed test (browser)... = Internetsebesség-teszt (böngészőben)...

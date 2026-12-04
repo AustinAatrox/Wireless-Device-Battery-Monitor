@@ -20,7 +20,7 @@ use batteryhub::device::{AWAITING_REPORT_LABEL, DpiState, Missing, TemperatureUn
 use batteryhub::i18n::{n_, tr, trf};
 use batteryhub::settings;
 use batteryhub::stats::fmt_hours;
-use batteryhub::sysmon::{CPU_TEMPERATURE_LABEL, GPU_TEMPERATURE_LABEL, Sensor, Sources};
+use batteryhub::sysmon::{CPU_TEMPERATURE_LABEL, GPU_TEMPERATURE_LABEL, NetworkHistory, Sensor, Sources};
 use batteryhub::ui::{self, rgb, split};
 use batteryhub::{DeviceKind, DeviceStatus};
 use windows::Win32::Foundation::{COLORREF, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
@@ -406,6 +406,7 @@ const DISCORD_URL: &str = "https://discord.gg/aVp2E7a9tb";
 /// "BatteryHub is free and will stay free": opens the page for a tip.
 const ID_HELP_FREE: usize = 208;
 const SUPPORT_URL: &str = "https://revolut.me/p2ps";
+const SPEED_TEST_URL: &str = "https://speed.cloudflare.com/";
 /// "Show the icon when no device is connected".
 const ID_SHOW_EMPTY: usize = 210;
 /// "Grey hover card": the card keeps its own grey instead of taking the taskbar's colour (#850).
@@ -774,8 +775,8 @@ struct App {
     /// The latest sensor readings and their separate histories. Temperatures stay in °C.
     sensors: Vec<Sensor>,
     sensor_log: HashMap<String, VecDeque<i32>>,
-    /// The network sensor's last five minutes: (down, up) bytes a second.
-    net_log: VecDeque<(u64, u64)>,
+    /// The network sensor's last five minutes of rates and byte counts.
+    net_log: NetworkHistory,
     /// Counts the readings: an open sensor card is drawn again for each.
     sensor_seq: u64,
     /// Levels sliding to a new value: the digits (device -> text) and the rings (device -> share).
@@ -2613,6 +2614,9 @@ impl App {
     fn sync_sensor_thread(&mut self) {
         let sources = self.requested_sources();
         batteryhub::sysmon::set_enabled(sources);
+        if !sources.net {
+            self.net_log.clear();
+        }
         if !sources.any() {
             self.sensors.clear();
             self.sensor_log.clear();
@@ -5608,7 +5612,7 @@ impl App {
         let Some(f) = self.fonts.as_ref() else { return (1, 1, vec![0]) };
         let (icon_f, name_f, big_f, small_f) = (f.card_icon, f.card_name, f.card_big, f.card_small);
         let (w, pad) = (px(300.0), px(16.0));
-        let tall = px(320.0);
+        let tall = px(344.0);
         let mut cv = Canvas { w, h: tall, px: vec![0; (w * tall) as usize] };
         let mut y = pad;
         let glyph = device_icon(d, icon_f, light);
@@ -5630,8 +5634,13 @@ impl App {
         y += px(44.0);
         cv.draw(&mask(&tr("Last 5 minutes"), small_f, light), pad, y, dim, 255);
         y += px(22.0);
+        if let Some((down, up)) = self.net_log.total() {
+            let size = format!("↓ {}  ·  ↑ {}", batteryhub::sysmon::traffic_text(down), batteryhub::sysmon::traffic_text(up));
+            cv.draw(&mask(&trf("Total: {size}", &[("size", &size)]), small_f, light), pad, y, fg, 255);
+            y += px(22.0);
+        }
         // Download and upload each get their own curve; the arrow names it.
-        let (down, up): (Vec<u64>, Vec<u64>) = self.net_log.iter().copied().unzip();
+        let (down, up): (Vec<u64>, Vec<u64>) = self.net_log.rates().unzip();
         let up_c = if light { rgb(0, 128, 64) } else { rgb(96, 220, 140) };
         let mut rate_chart = |top: i32, series: &[u64], color: COLORREF, is_up: bool| -> i32 {
             let max = series.iter().copied().max().unwrap_or(0).max(1024);
@@ -7717,7 +7726,8 @@ impl App {
     /// The sensors' readings arrived (sysmon.rs): their widgets and an open sensor card are
     /// drawn again.
     fn on_sys_result(&mut self, mut fresh: Vec<Sensor>) {
-        if !self.requested_sources().any() {
+        let sources = self.requested_sources();
+        if !sources.any() {
             return;
         }
         let first = self.sensors.is_empty() && !fresh.is_empty();
@@ -7730,13 +7740,12 @@ impl App {
             }
             log.push_back(s.status.temp.unwrap_or(s.status.percent));
         }
-        if let Some((down, up)) = fresh.iter().find(|s| s.status.kind == DeviceKind::Network).and_then(|s| s.net) {
-            if self.net_log.len() >= batteryhub::sysmon::LOG_LEN {
-                self.net_log.pop_front();
+        if sources.net {
+            if let Some(sample) = fresh.iter().find_map(|s| s.net) {
+                self.net_log.record(sample);
+            } else {
+                self.net_log.expire(Instant::now());
             }
-            self.net_log.push_back((down, up));
-        } else {
-            self.net_log.clear();
         }
         self.sensors = fresh;
         self.sensor_seq += 1;
@@ -7980,9 +7989,9 @@ fn on_update_downloaded(main: HWND, result: Result<batteryhub::update::Verified,
 
 /// "Install another version...": the setup kept next to the program opens on its version list
 /// (any release, also an older one; verified like an update).
-/// Opens a GitHub page in the default browser.
+/// Opens an approved public page in the default browser.
 fn open_url(url: &str) {
-    if !url.starts_with("https://github.com/") && url != DISCORD_URL && url != SUPPORT_URL {
+    if !url.starts_with("https://github.com/") && url != DISCORD_URL && url != SUPPORT_URL && url != SPEED_TEST_URL {
         return;
     }
     unsafe {
@@ -9747,6 +9756,7 @@ fn device_action(d: &DeviceStatus, action: settings::DeviceAction, devices: &[De
             with_app(|a| a.save_history_now());
             batteryhub::dashboard::open(d, &reported, tab);
         }
+        DeviceAction::SpeedTest => open_url(SPEED_TEST_URL),
         DeviceAction::Rename => batteryhub::rename::open(d, &reported),
         DeviceAction::ResetName => {
             settings::set_name(SETTINGS_KEY, &d.key, None);

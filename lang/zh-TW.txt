@@ -479,3 +479,4 @@ The processor temperature helper or its driver could not be removed. = 無法移
 Show the temperature beside the ring = 在圓環旁顯示溫度
 Turn red from = 變紅溫度
 Never = 永不
+Internet speed test (browser)... = 網路測速（瀏覽器）...

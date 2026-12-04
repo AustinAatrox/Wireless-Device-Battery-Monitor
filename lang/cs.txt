@@ -479,3 +479,4 @@ The processor temperature helper or its driver could not be removed. = Pomocný 
 Show the temperature beside the ring = Zobrazit teplotu vedle kroužku
 Turn red from = Červeně od
 Never = Nikdy
+Internet speed test (browser)... = Test rychlosti internetu (v prohlížeči)...
