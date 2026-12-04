@@ -1,4 +1,4 @@
-# BatteryHub v2.5 (Rust)
+# BatteryHub v2.6 (Rust)
 
 An ultra-lightweight Rust implementation of BatteryHub for Windows, a recode of [krisgfx9/Wireless-Device-Battery-Monitor](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor). All credit for the original idea, look and device protocols goes to the original project.
 
@@ -6,10 +6,32 @@ An ultra-lightweight Rust implementation of BatteryHub for Windows, a recode of 
 
 | File | |
 |---|---|
-| `BatteryHub-Taskbar-Setup-v2.5.exe` | Setup: Install / Update / Uninstall |
+| `BatteryHub-Taskbar-Setup-v2.6.exe` | Setup: Install / Update / Uninstall |
 | `SHA256SUMS.txt` | Checksum |
 
 Already installed? Use *Check for updates...* in the right-click menu (v1.1 and later), or run the new setup and click **Update**. Your settings and autostart choice are kept.
+
+## New in v2.6
+
+### Added
+
+- **Network speed in a narrower block:** upload above download, one decimal below 100, by [zhixia11](https://github.com/zhixia11) (#1125).
+- **Traffic totals** for the last five minutes on the network card, and *Internet speed test (browser)...* in its menu (opens speed.cloudflare.com), by [GooDAnDReaDY](https://github.com/GooDAnDReaDY) (#1119).
+- ***Settings* → *Keep last level for*:** a sleeping or disconnected device can stay, dimmed, with its last level for 1 hour to 7 days. Off by default. By [huantuoshen-prog](https://github.com/huantuoshen-prog) (#1131).
+- **The hover highlight covers only the device under the pointer**, by [IvaMeg](https://github.com/IvaMeg) (#1108).
+- **More devices**, many of them not tried on hardware here. The full list with ids is in the README.
+  - **Mice:** LAMZU Aurora 8K receiver ([fadeinflames](https://github.com/fadeinflames), #1103), AULA SC580 (also the ids of the EWEADN S9, #1077) and SC580SE (#1124), CHERRY XTRFY M50 Wireless (#1044), LEOBOG GM5 SE ([fadeinflames](https://github.com/fadeinflames), #1042), Rapoo VT9 Pro 4K (#11).
+  - **Keyboards:** WOBKEY Rainy75 V2 (#1126), MADLIONS MAD G ([hrdcoreee](https://github.com/hrdcoreee), #1122), SteelSeries Apex Pro Mini Wireless on its cable (#146).
+  - **Controllers and headsets:** BIGBIG WON / Black Shark `413D:2104` ([2965972825a-dotcom](https://github.com/2965972825a-dotcom), #1109), GameSir G7 Pro 8K standard edition, Razer Barracuda 2.4.
+- `batteryhub-json` says when each level was measured ([Denofix](https://github.com/Denofix), #1113).
+
+### Fixed
+
+- **The widget sometimes did not appear after Windows sign-in** (#1107).
+- **MCHOSE G98 V3** showed no level (#996), and **Alienware AW610M** was not listed (#1069).
+- A stale "charging" state on VXE V75X-type keyboards; Rainy75 keyboards no longer show a false 0 % (#1034); VAXEE mice get longer to answer; the Ulanzi Vibe Key can sleep.
+- A Rapoo mouse could be shown asleep after one missed report ([MengQingSSSS](https://github.com/MengQingSSSS), #1130).
+- By [fadeinflames](https://github.com/fadeinflames) (#1101): battery history survives a locked file at startup, resets cover joined devices, a saved monitor is followed when it becomes primary, network speed is counted per adapter, truncated alert sounds are refused, and several installer fixes (version picker, disabled startup kept, silent purge).
 
 ## New in v2.5
 

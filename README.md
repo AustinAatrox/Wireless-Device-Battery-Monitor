@@ -1,6 +1,6 @@
 <p align="center"><img src="res/batteryhub.png" width="112" alt="BatteryHub icon"></p>
 
-<h1 align="center">BatteryHub v2.5</h1>
+<h1 align="center">BatteryHub v2.6</h1>
 
 <p align="center">
 <b>An ultra-lightweight Rust implementation of BatteryHub for Windows.</b><br>
@@ -53,7 +53,7 @@ in <b>under 1 MB of RAM</b> and under half a second of CPU time a minute.
 
 ## Download
 
-Get **`BatteryHub-Taskbar-Setup-v2.5.exe`** from the [**latest release**](../../releases/latest), run it and click **Install**.
+Get **`BatteryHub-Taskbar-Setup-v2.6.exe`** from the [**latest release**](../../releases/latest), run it and click **Install**.
 
 - No administrator rights needed (per-user install).
 - Already installed? Use *Check for updates...* in the right-click menu, or run the new setup and click **Update**.
@@ -774,21 +774,21 @@ The program prints one JSON array and exits. Each device's `measuredAt` is the b
 BatteryHub is not made by one person alone. Thank you to everyone who helped!
 
 - **[@dll-ops](https://github.com/dll-ops)**: ATK 8K receiver `373B:111A`, protocol verified on hardware (#1041).
-- **[@MengQingSSSS](https://github.com/MengQingSSSS)**: Rapoo VT3S V2, checked on hardware (#1037).
+- **[@MengQingSSSS](https://github.com/MengQingSSSS)**: Rapoo VT3S V2, checked on hardware (#1037), and its false sleep state (#1130).
 - **[@yanghuiloong](https://github.com/yanghuiloong)**: CHERRY MX 8.3 on its USB cable, checked on hardware (#1050).
 - **[@Rui0828](https://github.com/Rui0828)**: ASUS ROG Strix Go 2.4, checked against Armoury Crate (#1030).
 - **[@yoru727](https://github.com/yoru727)**: iKBC W200 / W210, measured on hardware (#1019).
 - **[@DCS-Vincent](https://github.com/DCS-Vincent)**: Rapoo V700DIY-75 (#1016).
-- **[@huantuoshen-prog](https://github.com/huantuoshen-prog)**: wired ATK A9 Ultimate (#1011), the low-battery sound (#1013), the battery bar, percentage switch and text size (#1012).
+- **[@huantuoshen-prog](https://github.com/huantuoshen-prog)**: wired ATK A9 Ultimate (#1011), the low-battery sound (#1013), the battery bar, percentage switch and text size (#1012), keeping the last level for a chosen time (#1131).
 - **[@MatiasOrlandini](https://github.com/MatiasOrlandini)**: Logitech G435 reconnection and the charging estimate (#997).
 - **[@enzorossi11](https://github.com/enzorossi11)**: Corsair Virtuoso RGB Wireless (#994).
 - **[@varmeto](https://github.com/varmeto)**: the sources for the Edifier HECATE G3M Pro read (#508).
 - **[@Galako](https://github.com/Galako)**: sitting left of the weather button (#866) and *Colour by level* (#867).
 - **[@TrolekGaming](https://github.com/TrolekGaming)**: Dark Project ALU87A Onionite and Novus SE, GSky protocol (#860).
 - **[@stefan1575](https://github.com/stefan1575)**: VXE MAD R (#865).
-- **[@GooDAnDReaDY](https://github.com/GooDAnDReaDY)**: Sony WH-1000XM5 query (#868).
+- **[@GooDAnDReaDY](https://github.com/GooDAnDReaDY)**: Sony WH-1000XM5 query (#868), network traffic totals and the speed test shortcut (#1119).
 - **[@MoDGo3](https://github.com/MoDGo3)**: Mars68 PRO charging on its cable (#887).
-- **[@zhixia11](https://github.com/zhixia11)**: Rapoo VT9 PRO charging (#897).
+- **[@zhixia11](https://github.com/zhixia11)**: Rapoo VT9 PRO charging (#897), the network speed widget (#1099, #1125).
 - **[@ncbachh](https://github.com/ncbachh)**: widgets that move with an auto-hidden taskbar (the idea of #902).
 - **[@yacker05](https://github.com/yacker05)**: Corsair Harpoon RGB Wireless and Slipstream multipoint, tested on hardware (#611).
 - **[@Phamzito](https://github.com/Phamzito)**: Rapoo VT3SE driver (#804).
@@ -817,7 +817,11 @@ BatteryHub is not made by one person alone. Thank you to everyone who helped!
 - **[@phfl0327](https://github.com/phfl0327)**: Delux M800, checked on hardware (#1093).
 - **[@3nrgcw](https://github.com/3nrgcw)**: newer MCHOSE receivers left alone while the PC is idle (#1087).
 - **[@LanRenLan](https://github.com/LanRenLan)**: taskbar overlap checks (#1076).
-- **[@fadeinflames](https://github.com/fadeinflames)**: monitor selection (#944, #961).
+- **[@fadeinflames](https://github.com/fadeinflames)**: monitor selection (#944, #961), history, taskbar, alert and installer fixes (#1101), LEOBOG GM5 SE and LAMZU Aurora (#1103).
+- **[@hrdcoreee](https://github.com/hrdcoreee)**: MADLIONS MAD G (#1122).
+- **[@2965972825a-dotcom](https://github.com/2965972825a-dotcom)**: BIGBIG WON / Black Shark controllers (#1109).
+- **[@Denofix](https://github.com/Denofix)**: measurement time in batteryhub-json (#1113).
+- **[@IvaMeg](https://github.com/IvaMeg)**: hover highlight on a single device (#1108).
 - **[@ferloom](https://github.com/ferloom)**: author and maintainer.
 - **Claude (AI, by Anthropic)**: writes much of the code together with ferloom: drivers, the taskbar strip, the dashboard and the setup.
 - **Daniel Gutschalk**: ROCCAT Syn Max Air headset driver.
