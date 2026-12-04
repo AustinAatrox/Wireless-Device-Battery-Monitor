@@ -58,8 +58,10 @@ const VT3SE: u16 = 0x189F;
 /// (mouse_tool, github.com/wjyugutou/mouse_tool, native/src/devices/vt9_air.rs, read only).
 /// 1215, 1233 and 1244 send it too (VT3 Pro, VT1 Pro Max with captures, VT3 Pro Max), as the
 /// original C++ BatteryHub reads them.
-const LISTENED: [(u16, &str); 6] =
+const LISTENED: [(u16, &str); 7] =
     [(VT9, "Rapoo VT9 PRO"), (0x1200, "Rapoo VT9 Air"), (0x1215, "Rapoo VT3 Pro"), (0x1233, "Rapoo VT1 Pro Max"), (0x1244, "Rapoo VT3 Pro Max"),
+    // The VT9 Pro 4K's receiver, captured by its owner (#11).
+    (0x1601, "Rapoo VT9 Pro 4K"),
     // The keyboard + mouse combo receiver: its owner captured the same frame (#1048).
     (0x1235, "Rapoo mouse")];
 
@@ -350,6 +352,8 @@ mod tests {
         assert_eq!(decode(&[0xBB, 0xB0, 0x42, 0x40, 0x06, 0x02, 0x5F]), Some((95, true)));
         assert_eq!(decode(&[0xBB, 0xB0, 0x42, 0x40, 0x06, 0x01, 0x62]), Some((98, false)));
         // The VT9 Air shares the frame; its charge byte is assumed to mean the same.
+        // VT9 Pro 4K (24AE:1601, #11): the maker's software showed 85 % for this frame.
+        assert_eq!(decode(&[0xBB, 0xB0, 0x43, 0x20, 0x03, 0x01, 0x55]), Some((85, false)));
     }
 
     #[test]

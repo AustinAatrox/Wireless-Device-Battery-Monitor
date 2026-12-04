@@ -5096,6 +5096,12 @@ impl App {
             let (mut tr, mut bar) = (RECT::default(), RECT::default());
             let _ = GetWindowRect(tray, &mut tr);
             let _ = GetWindowRect(self.taskbar, &mut bar);
+            // At sign-in Explorer may not have laid the notification area out yet: a 0x0 rectangle
+            // at x = 0 put the strip off screen (#1107). Wait for the next tick.
+            if tr.right <= tr.left || tr.bottom <= tr.top {
+                self.forget_room(self.taskbar);
+                return;
+            }
             if self.vertical {
                 // Above the notification area, centred across the taskbar's width.
                 let mut p = POINT { x: bar.left, y: tr.top };
