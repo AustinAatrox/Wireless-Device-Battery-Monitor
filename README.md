@@ -359,6 +359,7 @@ If the slots are hidden, separated, or too narrow for the strip, BatteryHub uses
 | Rapoo VT9 V2 | Receiver `24AE:1466` or cable `24AE:4666`, listen-only (as listed by [BatteryTray](https://github.com/qu1ncky/BatteryTray), MIT); not tried on hardware here |
 | BEITONG KP40, KP70B | `20BC:5127` / `20BC:5160`, the KP70's `02 15` query (ids from [myfinder-device-battery](https://github.com/wushuai0802/myfinder-device-battery) and [BrimDeck](https://github.com/MoFeng2223/BrimDeck)); not tried on hardware here |
 | Pulsar Link 8K Dongle | `3710:5501`, the CompX read (as listed by [myfinder-device-battery](https://github.com/wushuai0802/myfinder-device-battery)); not tried on hardware here |
+| GameSir G7 Pro 8K (standard edition) | 2.4 GHz receiver `3537:1035`: the same report as the Aimlabs edition, seen in an owner's USB captures; not tried on hardware here |
 | GameSir Cyclone 2 on its cable or dock | `3537:0575` with a Cyclone product name (from [HaloBattery](https://github.com/HeyOkay/HaloBattery), MIT); not tried on hardware here |
 | MCHOSE G3 Ultra Dual 8K | Receiver `0BDA:4762` when the product name is "G3 Mouse 8K", the A5 Ultra's read (checked by its owner, [#985](../../issues/985)) |
 | MCHOSE (newer mice) | K7 V2 Ultra+, A7 V3 Ultra+ and the other mice on MCHOSE's newer receivers `3837:1014` / `1018` / `1016` / `102C` / `102D`, K7 V2 Ultra+ cable `3837:4028` (M HUB's device-info read, as documented by [MchoseBatteryTray](https://github.com/HifumiDaisuki01/MchoseBatteryTray), MIT, and the original C++ BatteryHub; left alone while the PC is idle for 30 s, so the mouse can sleep, [#954](../../issues/954)) |
@@ -543,6 +544,8 @@ If the slots are hidden, separated, or too narrow for the strip, BatteryHub uses
 | WOBKEY Rainy75 | `320F:5088` / `320F:5055`: a slow read, up to 20 s, sent only between key presses ([#1056](../../issues/1056), [#1061](../../issues/1061)); not tried on hardware here |
 | CHERRY XTRFY M50 Wireless | On its dongle `046A:01D3`: worked out from the owner's capture of CHERRY's software ([#1044](../../issues/1044)); no charging state; not tried on hardware here |
 | WOBKEY Rainy75 V2 | 2.4 GHz receiver `36B0:3071` or USB cable `36B0:3075`: the read of WOBKEY's own driver, checked on the receiver by an owner ([#1126](../../issues/1126)); not tried on hardware here |
+| AULA SC580 | 2.4 GHz receiver `089D:062F` or USB cable `088D:062E` (protocol from [aula-sc580-cli](https://github.com/noonomyen/aula-sc580-cli), verified there); EWEADN S9 shows the same receiver and interfaces; not tried on hardware here |
+| Razer Barracuda 2.4 | Over its 2.4 GHz dongle `1532:053C` (frames as captured from Synapse by [razer-barracuda-2.4-linux](https://github.com/TarikTopalovic/razer-barracuda-2.4-linux)); not tried on hardware here |
 | AULA SC580SE | 2.4 GHz receiver `248D:5B5F` or USB cable `248D:5B5E`: the read of AULA's driver, checked on the receiver by its owner ([#1124](../../issues/1124)); not tried on hardware here |
 | CHERRY MX 8.2 Xaga | `046A:01C3`: the MX 3.0S battery query, listed only when it gives a level; not tried on hardware here |
 | CHERRY MX 8.3 | USB cable `046A:01DA` (checked on hardware by [yanghuiloong](https://github.com/yanghuiloong), [PR #1050](../../pull/1050)) and "MX8.3 Dongle" `046A:01DB`: the MX 3.0S query on the same collection, listed only when it gives a level |

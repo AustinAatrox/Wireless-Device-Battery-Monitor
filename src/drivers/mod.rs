@@ -41,6 +41,7 @@ pub mod beoplay_portal;
 pub mod bluecaster;
 pub mod bluetooth;
 pub mod bt_link;
+pub mod aula_sc580;
 pub mod aula_sc580se;
 pub mod cherry;
 pub mod cherry_m50;

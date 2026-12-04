@@ -28,7 +28,9 @@ const STATUS_PAD: u16 = 0x1098;
 const CYCLONE_CHARGING: u16 = 0x0575;
 
 /// (product, on its cable, name, command byte after 0F) of the pads that send report 12.
-const PADS: [(u16, bool, &str, u8); 16] = [
+const PADS: [(u16, bool, &str, u8); 17] = [
+    // The standard edition's receiver: its owner's captures carry 97 % and 94 % in byte 36 of this report.
+    (0x1035, false, "GameSir G7 Pro 8K", 0xF2),
     (CABLE, true, "GameSir G7 Pro 8K", 0xF2),
     (RECEIVER, false, "GameSir G7 Pro 8K", 0xF2),
     (0x100B, false, "GameSir Cyclone 2", 0x03),
