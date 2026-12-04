@@ -737,12 +737,23 @@ This builds the program, then the setup with the program embedded (`installer/`,
 |---|---|
 | `src/` | Library: HID layer, device drivers, BLE watcher, settings, update check, UI and setup helpers |
 | `src/bin/taskbar.rs` | The taskbar program |
-| `src/bin/json.rs` | `batteryhub-json`: reads every device once, prints it as JSON and exits, for scripts and other apps (`cargo build --release --bin batteryhub-json`; not part of the setup) |
+| `src/bin/json.rs` | `batteryhub-json`: one-shot JSON output for scripts and other apps |
 | `installer/` | The setup (`src/setup.rs`) |
 | `res/` | Icon (`make_icon.py` draws it), manifest, resource script, README screenshots |
 | `bench/` | Resource measurement scripts and results |
 | `.github/workflows/ci.yml` | CI: tests and builds on every push |
 | `examples/list.rs` | Console diagnostics: `cargo run --example list -- --dump --ble`, `-- --update` |
+
+### Reading battery levels from scripts
+
+Build `batteryhub-json` separately from the setup. With Cargo's default target directory, run it from the repo root:
+
+```powershell
+cargo build --release --locked --bin batteryhub-json
+.\target\release\batteryhub-json.exe
+```
+
+The program prints one JSON array and exits. Each device's `measuredAt` is the battery timestamp in Unix seconds, or `null` when BatteryHub has no timestamp for the reading. For cached data, this can be earlier than the CLI run. Use it alongside `connected` and `asleep` to decide whether to act on a reading.
 
 ## Contributors
 
