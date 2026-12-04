@@ -288,21 +288,23 @@ fn network_rate(before: &NetworkCounters, after: &NetworkCounters, elapsed: Dura
     Some((per_second(received), per_second(sent)))
 }
 
-/// "0B/s", "950K/s", "1.2M/s", "112M/s", "1.2G/s": the unit alone, with "/s" after it.
+/// "0B/s", "55.0K/s", "949K/s", "1.2M/s", "112M/s", "5.0G/s": the unit alone, with "/s" after it
+/// and one decimal while the figure is below 100.
 pub fn speed_text(bytes: u64) -> String {
     let (kb, mb, gb) = (bytes as f64 / 1024.0, bytes as f64 / (1024.0 * 1024.0), bytes as f64 / (1024.0 * 1024.0 * 1024.0));
-    if bytes < 1024 {
-        format!("{bytes}B/s")
+    let (value, unit) = if bytes < 1024 {
+        return format!("{bytes}B/s");
     } else if kb < 999.5 {
-        format!("{kb:.0}K/s")
-    } else if mb < 99.95 {
-        format!("{}M/s", crate::i18n::decimal(mb, 1))
+        (kb, "K")
     } else if mb < 999.5 {
-        format!("{mb:.0}M/s")
-    } else if gb < 99.95 {
-        format!("{}G/s", crate::i18n::decimal(gb, 1))
+        (mb, "M")
     } else {
-        format!("{gb:.0}G/s")
+        (gb, "G")
+    };
+    if value < 99.95 {
+        format!("{}{unit}/s", crate::i18n::decimal(value, 1))
+    } else {
+        format!("{value:.0}{unit}/s")
     }
 }
 
@@ -713,6 +715,9 @@ mod tests {
     fn network_speed_is_counted_between_two_reads() {
         assert_eq!([0, 971_776, 1_258_291, 117_440_512].map(speed_text), ["0B/s", "949K/s", "1.2M/s", "112M/s"]);
         assert_eq!(speed_text(5_368_709_120), "5.0G/s");
+        // Below 100 the figure keeps one decimal, at or above it none.
+        assert_eq!(speed_text(56_320), "55.0K/s");
+        assert_eq!(speed_text(104_857_600), "100M/s");
         let mut prev = None;
         assert!(network_speed(&mut prev).is_none() && prev.is_some());
         assert!(network_sensor(1024, 0).status.is_system());

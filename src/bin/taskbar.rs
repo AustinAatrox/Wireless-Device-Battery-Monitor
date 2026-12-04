@@ -2010,21 +2010,7 @@ fn speed_row(value: &str, up: bool, icon_px: i32, text_font: HFONT, light: bool,
     let (gap, value_w) = (1, room.max(text.w));
     let (w, h) = (icon.w + gap + value_w, icon.h.max(text.h));
     let mut a = vec![0u8; (w * h) as usize];
-    for (m, x0) in [(&icon, 0), (&text, icon.w + gap)] {
-        let y0 = (h - m.h) / 2;
-        for y in 0..m.h {
-            let at = ((y0 + y) * w + x0) as usize;
-            a[at..at + m.w as usize].copy_from_slice(&m.a[(y * m.w) as usize..((y + 1) * m.w) as usize]);
-        }
-    }
-    Mask { w, h, a }
-}
-
-/// Two masks next to each other, centred vertically.
-fn side_by_side(left: &Mask, right: &Mask, gap: i32) -> Mask {
-    let (w, h) = (left.w + gap + right.w, left.h.max(right.h));
-    let mut a = vec![0u8; (w * h) as usize];
-    for (m, x0) in [(left, 0), (right, left.w + gap)] {
+    for (m, x0) in [(&icon, 0), (&text, icon.w + gap + value_w - text.w)] {
         let y0 = (h - m.h) / 2;
         for y in 0..m.h {
             let at = ((y0 + y) * w + x0) as usize;
@@ -2049,14 +2035,21 @@ where
         .collect()
 }
 
-/// The network sensor's two speeds, each behind its own drawn arrow: on one line, or one over the
-/// other on a narrow (vertical) taskbar. Every part keeps a fixed place and width (room for three
-/// digits and the unit), so changing speeds never move the strip or its neighbours.
-fn speed_mask(reading: &str, vertical: bool, icon_px: i32, text_font: HFONT, light: bool) -> Mask {
+/// The network sensor's two speeds, each behind its own drawn arrow, upload above download, both
+/// centred as one block. Every part keeps a fixed place and width (room for the widest reading),
+/// so changing speeds never move the strip or its neighbours. `height` = the height of the other
+/// items in the compact style: the two lines are spaced out to fill it.
+fn speed_mask(reading: &str, text_font: HFONT, light: bool, height: Option<i32>) -> Mask {
     let (down, up) = speed_values(reading);
-    let room = mask("888M/s", text_font, light).w;
-    let (down, up) = (speed_row(down, false, icon_px, text_font, light, room), speed_row(up, true, icon_px, text_font, light, room));
-    if vertical { stack_masks(&down, &up, 2) } else { side_by_side(&down, &up, 10) }
+    // Room for three digits and the unit: half of the readings need no more.
+    let room = mask("888M/s", text_font, light);
+    let arrow = room.h.max(6);
+    let (down, up) = (
+        speed_row(down, false, arrow, text_font, light, room.w),
+        speed_row(up, true, arrow, text_font, light, room.w),
+    );
+    let gap = height.map_or(2, |h| (h - up.h - down.h).max(2));
+    stack_masks(&up, &down, gap)
 }
 
 /// The icon of a temperature on its own: a thermometer over "CPU" or "GPU", so the two are told
@@ -2346,6 +2339,8 @@ struct Fonts {
     icons: HFONT,
     bolt: HFONT,
     text: HFONT,
+    /// The network speeds: the strip's text a little smaller, so the block stays in proportion.
+    speed: HFONT,
     badge: HFONT,
     caption: HFONT,
     badge_icon: HFONT,
@@ -2368,6 +2363,7 @@ impl Fonts {
             icons: make_font(px(16.0), 400, "Segoe Fluent Icons", "Segoe MDL2 Assets", 0),
             bolt: make_font(px(11.0), 400, "Segoe Fluent Icons", "Segoe MDL2 Assets", 0),
             text: make_font(px(size as f32), weight, "Segoe UI Variable Text", "Segoe UI", fallback_px),
+            speed: make_font(px(size as f32 * 0.8), weight, "Segoe UI Variable Text", "Segoe UI", px(size as f32 * 0.8)),
             badge: make_font(px(9.0), 600, "Segoe UI Variable Text", "Segoe UI", px(8.0)),
             caption: make_font(px(8.0), 700, "Segoe UI Variable Small", "Segoe UI", px(8.0)),
             badge_icon: make_font(px(10.0), 400, "Segoe Fluent Icons", "Segoe MDL2 Assets", 0),
@@ -2382,7 +2378,7 @@ impl Fonts {
 impl Drop for Fonts {
     fn drop(&mut self) {
         forget_masks();
-        for f in [self.icons, self.bolt, self.text, self.badge, self.caption, self.badge_icon, self.card_icon, self.card_name, self.card_big, self.card_small] {
+        for f in [self.icons, self.bolt, self.text, self.speed, self.badge, self.caption, self.badge_icon, self.card_icon, self.card_name, self.card_big, self.card_small] {
             unsafe {
                 let _ = DeleteObject(HGDIOBJ(f.0));
             }
@@ -2698,9 +2694,10 @@ impl App {
         Target { s, vertical, extent: if vertical { w } else { h }, shift_y: self.shown_offset_y() }
     }
 
-    /// The fonts of the strip (icons, bolt, text, connection icon) for DPI scale `s`.
-    fn strip_fonts(&mut self, s: f32) -> (HFONT, HFONT, HFONT, HFONT, HFONT) {
-        let all = |f: &Fonts| (f.icons, f.bolt, f.text, f.badge_icon, f.caption);
+    /// The fonts of the strip (icons, bolt, text, connection icon, and the smaller speeds' text)
+    /// for DPI scale `s`.
+    fn strip_fonts(&mut self, s: f32) -> (HFONT, HFONT, HFONT, HFONT, HFONT, HFONT) {
+        let all = |f: &Fonts| (f.icons, f.bolt, f.text, f.badge_icon, f.caption, f.speed);
         if s == self.scale() {
             self.ensure_fonts();
             return self.fonts.as_ref().map(all).unwrap_or_default();
@@ -2804,7 +2801,7 @@ impl App {
         let light = self.light;
         let fg = if light { rgb(0, 0, 0) } else { rgb(255, 255, 255) };
         let red = ui::low_color(light);
-        let (icons, _, text, _, _) = self.strip_fonts(s);
+        let (icons, _, text, _, _, _) = self.strip_fonts(s);
         // In ring style "apart" is a ring for each bud; the bar layouts look as they are named.
         let ring = self.ring && style == BudsStyle::Apart;
         let font = if ring { self.ring_font(s) } else { icons };
@@ -2889,7 +2886,7 @@ impl App {
         // Same colours, fonts and spacing as the original C++ widget.
         let fg = if light { rgb(0, 0, 0) } else { rgb(255, 255, 255) };
         let red = ui::low_color(light);
-        let (icons, bolt, text, badge_icon_font, caption_font) = self.strip_fonts(s);
+        let (icons, bolt, text, badge_icon_font, caption_font, speed_font) = self.strip_fonts(s);
         // Two devices of one kind look alike: each gets a few letters of its name (#1026). Not in the
         // ring style, where there is no room inside the ring, nor on a vertical taskbar.
         let captions = if self.captions_off || self.ring || vertical { HashMap::new() } else { item_captions(items) };
@@ -2963,9 +2960,19 @@ impl App {
                 continue;
             }
             if d.kind == DeviceKind::Network {
-                // Each speed has its own arrow; there is no shared kind icon and no level.
-                let n = mask(&DeviceKind::Mouse.glyph().to_string(), icons, light).h.max(8);
-                pieces.push(Piece::new(Some(i), speed_mask(&d.level_text, vertical, n, text, light), fg, alpha, 0));
+                // Both speeds in one block, each behind its own arrow: upload above, download
+                // below. It is one picture of its own, so the compact style leaves it as it is;
+                // there the block is as tall as the other items' icon and level lines together.
+                // A vertical taskbar has the compact style's two lines everywhere, so it reuses it.
+                let compact = (vertical || self.compact) && !self.ring && !self.show_bar && !self.percent_off && items.len() > 1;
+                let font = if compact { text } else { speed_font };
+                let height = compact.then(|| {
+                    let icon_h = mask(&DeviceKind::Mouse.glyph().to_string(), icons, light).h.max(8);
+                    icon_h + 1 + mask("88%", text, light).h
+                });
+                let mut piece = Piece::new(Some(i), speed_mask(&d.level_text, font, light, height), fg, alpha, 0);
+                piece.whole = true;
+                pieces.push(piece);
                 continue;
             }
             if self.ring && d.percent < 0 && let Some(celsius) = d.temp {
@@ -11845,14 +11852,14 @@ mod tests {
             assert!(top > 0 && top < 128); // a closed, faint ring
             assert!(p[0].second.is_none()); // with nothing filled
             assert_eq!(p[0].color, rgb(255, 255, 255));
-            let (_, _, text, _, _) = app.strip_fonts(1.0);
+            let (_, _, text, _, _, _) = app.strip_fonts(1.0);
             let q = mask("?", text, false);
             assert!(q.a.iter().any(|&a| a > 0));
             assert_eq!(p[1].m.a, q.a);
         }
         // A coarse level is shown instead of the "?".
         let p = pieces_of(&mut app, DeviceStatus { level_text: "Low".into(), ..speaker(-1) });
-        let (_, _, text, _, _) = app.strip_fonts(1.0);
+        let (_, _, text, _, _, _) = app.strip_fonts(1.0);
         assert_eq!(p[1].m.a, mask("Low", text, false).a);
         // The connection mark follows, as it follows a known level's ring.
         app.connection_icons = true;
@@ -11876,7 +11883,7 @@ mod tests {
     fn temperatures_of_cpu_and_gpu_look_apart_and_turn_red_where_chosen() {
         let mut app = App::default();
         app.ensure_fonts();
-        let (icons, _, _, _, caption) = app.strip_fonts(1.0);
+        let (icons, _, _, _, caption, _) = app.strip_fonts(1.0);
         assert!(temperature_icon(DeviceKind::Cpu, icons, caption, false).a != temperature_icon(DeviceKind::Gpu, icons, caption, false).a);
         assert!(app.hot(80) && !app.hot(79));
         app.hot_from = 60;
@@ -11939,7 +11946,7 @@ mod tests {
         let mut app = App::default();
         let p = pieces_of(&mut app, speaker(-1));
         assert_eq!(p.len(), 2);
-        let (icons, _, text, _, _) = app.strip_fonts(1.0);
+        let (icons, _, text, _, _, _) = app.strip_fonts(1.0);
         assert_eq!(p[0].m.a, device_icon(&speaker(-1), icons, false).a);
         assert_eq!(p[1].m.a, mask("?", text, false).a);
     }
