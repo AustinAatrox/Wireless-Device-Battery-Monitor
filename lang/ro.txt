@@ -482,3 +482,7 @@ The processor temperature helper or its driver could not be removed. = Programul
 Show the temperature beside the ring = Afișează temperatura lângă inel
 Turn red from = Roșu de la
 Never = Niciodată
+Keep last level for = Keep last level for
+Driver default = Driver default
+6 hours = 6 hours
+48 hours = 48 hours

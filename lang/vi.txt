@@ -478,3 +478,7 @@ The processor temperature helper or its driver could not be removed. = Không g�
 Show the temperature beside the ring = Hiện nhiệt độ cạnh vòng
 Turn red from = Chuyển đỏ từ
 Never = Không bao giờ
+Keep last level for = Keep last level for
+Driver default = Driver default
+6 hours = 6 hours
+48 hours = 48 hours
