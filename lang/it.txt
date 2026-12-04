@@ -478,3 +478,4 @@ The processor temperature helper or its driver could not be removed. = Impossibi
 Show the temperature beside the ring = Mostra la temperatura accanto all'anello
 Turn red from = Rosso da
 Never = Mai
+Internet speed test (browser)... = Test della velocità Internet (browser)...

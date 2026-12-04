@@ -478,3 +478,4 @@ The processor temperature helper or its driver could not be removed. = Det gick 
 Show the temperature beside the ring = Visa temperaturen bredvid ringen
 Turn red from = Röd från
 Never = Aldrig
+Internet speed test (browser)... = Testa internethastigheten (i webbläsaren)...

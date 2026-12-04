@@ -478,3 +478,4 @@ The processor temperature helper or its driver could not be removed. = Не вд
 Show the temperature beside the ring = Показувати температуру поруч із кільцем
 Turn red from = Червоним починаючи з
 Never = Ніколи
+Internet speed test (browser)... = Перевірити швидкість інтернету (у браузері)...

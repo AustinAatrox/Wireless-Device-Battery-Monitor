@@ -953,10 +953,11 @@ const ITEM_BATTERY_ONLY: usize = 37;
 const ITEM_RISE_CHARGING: usize = 38;
 const ITEM_GLOW: usize = 39;
 const ITEM_BUDS: usize = 48; // + index into BudsStyle::ALL
+const ITEM_SPEED_TEST: usize = 54;
 const _: () = assert!(ITEM_COLOR_PRESET + PRESETS.len() <= ITEM_HOVER_CARD && ITEM_BATTERY_ONLY < STRIDE && ITEM_KEEP < STRIDE);
 const _: () = assert!(ITEM_THRESHOLD + THRESHOLDS.len() <= ITEM_MOVE_BACK && ITEM_RESET_HISTORY < STRIDE);
 const _: () = assert!(ITEM_RESET_ICON < STRIDE);
-const _: () = assert!(ITEM_BUDS + BudsStyle::ALL.len() <= STRIDE);
+const _: () = assert!(ITEM_BUDS + BudsStyle::ALL.len() <= ITEM_SPEED_TEST && ITEM_SPEED_TEST < STRIDE);
 const _: () = assert!(ITEM_CARD_DISMISS_CLICK < STRIDE && ITEM_SAME_NAME_PROMPT < STRIDE);
 
 /// What a device menu item asks for.
@@ -966,6 +967,7 @@ pub enum DeviceAction {
     ToggleKeep,
     /// Open the dashboard on a tab (0 overview, 1 history, 2 statistics).
     Dashboard(u8),
+    SpeedTest,
     Rename,
     ResetName,
     BatteryAlerts,
@@ -1038,7 +1040,11 @@ pub fn append_device_menus(
                 let _ = AppendMenuW(sub, MF_STRING | grey, id(item), &hs(&tr(label)));
                 icons.set(sub, id(item) as u32, false, g);
             }
-            if !sys {
+            if d.kind == DeviceKind::Network {
+                let _ = AppendMenuW(sub, MF_STRING, id(ITEM_SPEED_TEST), &hs(&tr("Internet speed test (browser)...")));
+                icons.set(sub, id(ITEM_SPEED_TEST) as u32, false, glyph::STATISTICS);
+            }
+            if !sys || d.kind == DeviceKind::Network {
                 let _ = AppendMenuW(sub, MF_SEPARATOR, 0, windows::core::PCWSTR::null());
             }
             let _ = AppendMenuW(sub, MF_STRING, id(ITEM_RENAME), &hs(&tr("Rename device...")));
@@ -1275,6 +1281,7 @@ pub fn decode_menu_id(id: usize) -> Option<(usize, DeviceAction)> {
         ITEM_DASHBOARD => DeviceAction::Dashboard(0),
         ITEM_HISTORY => DeviceAction::Dashboard(1),
         ITEM_STATS => DeviceAction::Dashboard(2),
+        ITEM_SPEED_TEST => DeviceAction::SpeedTest,
         ITEM_RENAME => DeviceAction::Rename,
         ITEM_RESET_NAME => DeviceAction::ResetName,
         ITEM_BATTERY_ALERTS => DeviceAction::BatteryAlerts,
@@ -1458,6 +1465,7 @@ mod tests {
         assert_eq!(decode_menu_id(MENU_BASE + ITEM_SAME_NAME_PROMPT), Some((0, DeviceAction::ToggleSameNamePrompt)));
         assert_eq!(decode_menu_id(MENU_BASE + STRIDE + ITEM_CUSTOM_ICON), Some((1, DeviceAction::CustomIcon)));
         assert_eq!(decode_menu_id(MENU_BASE + STRIDE + ITEM_RESET_ICON), Some((1, DeviceAction::ResetIcon)));
+        assert_eq!(decode_menu_id(MENU_BASE + 2 * STRIDE + ITEM_SPEED_TEST), Some((2, DeviceAction::SpeedTest)));
     }
 
     #[test]

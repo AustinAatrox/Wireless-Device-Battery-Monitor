@@ -16,6 +16,7 @@
 //! which draws them in a widget of their own: they are never battery devices.
 #![cfg(windows)]
 
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -45,7 +46,8 @@ pub const SYS_PREFIX: &str = "sys:";
 /// How often the sensors are read.
 pub const INTERVAL_MS: u64 = 2000;
 /// Readings kept for the hover card: the last five minutes.
-pub const LOG_LEN: usize = (5 * 60 * 1000 / INTERVAL_MS) as usize;
+const LOG_WINDOW: Duration = Duration::from_secs(5 * 60);
+pub const LOG_LEN: usize = (LOG_WINDOW.as_millis() as u64 / INTERVAL_MS) as usize;
 /// From this temperature (°C) on, the reading is drawn in the warning colour.
 pub const HOT_C: i32 = 80;
 pub const CPU_TEMPERATURE_LABEL: &str = n_("CPU temperature");
@@ -67,8 +69,8 @@ pub struct Sensor {
     pub status: DeviceStatus,
     /// RAM: bytes in use and in the machine.
     pub memory: Option<(u64, u64)>,
-    /// Network: bytes a second down and up (for the card's history).
-    pub net: Option<(u64, u64)>,
+    /// Network: the latest interval of receive and transmit counters.
+    pub net: Option<NetworkSample>,
 }
 
 impl Sensor {
@@ -116,7 +118,7 @@ fn read_loop(target: WindowTarget, msg: u32) {
     let mut gpu = Gpu::default();
     let mut gpu_temp = GpuTemperature::default();
     // Bytes received and sent by the last read, and when.
-    let mut net_prev: Option<(u64, u64, Instant)> = None;
+    let mut net_prev = None;
     // The loads are counted between two reads. Prime them so the first result includes the loads.
     if enabled().loads {
         cpu_load(&mut cpu_prev);
@@ -174,8 +176,8 @@ fn read_loop(target: WindowTarget, msg: u32) {
 
         if !sources.net {
             net_prev = None;
-        } else if let Some((down, up)) = network_speed(&mut net_prev) {
-            items.push(network_sensor(down, up));
+        } else if let Some(sample) = network_speed(&mut net_prev) {
+            items.push(network_sensor(sample));
         }
 
         target.post(msg, items);
@@ -240,34 +242,108 @@ fn memory_load() -> Option<(i32, u64, u64)> {
 
 // ---- network ----------------------------------------------------------------------------------
 
-/// Bytes received and sent by the machine's network cards since they started. Only real cards that
+type NetworkCounters = BTreeMap<u64, (u64, u64)>;
+
+/// Bytes received and sent by each network card since it started. Only real cards that
 /// are up: a VPN or a virtual adapter carries the same bytes once more.
-fn network_bytes() -> Option<(u64, u64)> {
+fn network_bytes() -> Option<NetworkCounters> {
     let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
     unsafe {
         if GetIfTable2(&mut table).0 != 0 || table.is_null() {
             return None;
         }
         let rows = std::slice::from_raw_parts((&raw const (*table).Table).cast::<MIB_IF_ROW2>(), (*table).NumEntries as usize);
-        let sum = rows
+        let counters = rows
             .iter()
             // Bit 0: a hardware interface; bit 1: a filter on top of one.
             .filter(|r| r.InterfaceAndOperStatusFlags._bitfield & 0b11 == 1 && r.OperStatus == IfOperStatusUp)
-            .fold((0u64, 0u64), |s, r| (s.0.saturating_add(r.InOctets), s.1.saturating_add(r.OutOctets)));
+            .map(|r| (r.InterfaceLuid.Value, (r.InOctets, r.OutOctets)))
+            .collect();
         FreeMibTable(table.cast());
-        Some(sum)
+        Some(counters)
     }
 }
 
-/// Bytes a second down and up since the previous read (None on the first one).
-fn network_speed(prev: &mut Option<(u64, u64, Instant)>) -> Option<(u64, u64)> {
-    let (down, up) = network_bytes()?;
+fn network_delta(before: &NetworkCounters, after: &NetworkCounters) -> (u64, u64) {
+    // A new adapter needs a baseline. A disappearing or reset counter contributes no bytes.
+    after.iter().filter_map(|(id, new)| before.get(id).map(|old| (old, new))).fold((0u64, 0u64), |(down, up), (old, new)| {
+        (down.saturating_add(new.0.saturating_sub(old.0)), up.saturating_add(new.1.saturating_sub(old.1)))
+    })
+}
+
+/// Bytes transferred since the previous read (None while taking a fresh baseline).
+fn network_speed(prev: &mut Option<(NetworkCounters, Instant)>) -> Option<NetworkSample> {
+    let Some(counters) = network_bytes() else {
+        *prev = None;
+        return None;
+    };
     let now = Instant::now();
-    let before = prev.replace((down, up, now))?;
-    let secs = now.duration_since(before.2).as_secs_f64();
-    // A card that went away takes its count with it: that read is 0, not a huge number.
-    let rate = |new: u64, old: u64| (new.saturating_sub(old) as f64 / secs).round() as u64;
-    (secs > 0.0).then(|| (rate(down, before.0), rate(up, before.1)))
+    let (before, started) = prev.replace((counters, now))?;
+    let (after, _) = prev.as_ref()?;
+    NetworkSample::new(started, now, network_delta(&before, after))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NetworkSample {
+    start: Instant,
+    end: Instant,
+    bytes: (u64, u64),
+    rate: (u64, u64),
+}
+
+impl NetworkSample {
+    fn new(start: Instant, end: Instant, bytes: (u64, u64)) -> Option<Self> {
+        let secs = end.saturating_duration_since(start).as_secs_f64();
+        let per_second = |bytes: u64| (bytes as f64 / secs).round() as u64;
+        (secs > 0.0).then(|| Self { start, end, bytes, rate: (per_second(bytes.0), per_second(bytes.1)) })
+    }
+}
+
+#[derive(Default)]
+pub struct NetworkHistory(VecDeque<NetworkSample>);
+
+impl NetworkHistory {
+    pub fn record(&mut self, sample: NetworkSample) {
+        // Keep complete measured intervals. Do not apportion bytes in the interval that straddles
+        // the start of the window or report an interval longer than the window after a sleep.
+        self.expire(sample.end);
+        if sample.end.saturating_duration_since(sample.start) <= LOG_WINDOW {
+            self.0.push_back(sample);
+        }
+        if self.0.len() > LOG_LEN {
+            self.0.pop_front();
+        }
+    }
+
+    pub fn expire(&mut self, now: Instant) {
+        while self.0.front().is_some_and(|old| now.saturating_duration_since(old.start) > LOG_WINDOW) {
+            self.0.pop_front();
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    pub fn rates(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
+        self.0.iter().map(|sample| sample.rate)
+    }
+
+    pub fn total(&self) -> Option<(u64, u64)> {
+        let mut samples = self.0.iter();
+        let first = samples.next()?.bytes;
+        Some(samples.fold(first, |(down, up), sample| (down.saturating_add(sample.bytes.0), up.saturating_add(sample.bytes.1))))
+    }
+}
+
+pub fn traffic_text(bytes: u64) -> String {
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let units = ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
+    let exponent = ((bytes.ilog2() / 10) as usize).min(units.len());
+    let value = bytes as f64 / (1u64 << (exponent * 10)) as f64;
+    format!("{} {}", crate::i18n::decimal(value, 1), units[exponent - 1])
 }
 
 /// "0B/s", "950K/s", "1.2M/s", "112M/s", "1.2G/s": the unit alone, with "/s" after it.
@@ -291,9 +367,10 @@ pub fn speed_text(bytes: u64) -> String {
 /// Between the two speeds of the network sensor's reading.
 pub const SPEED_GAP: &str = "  ";
 
-fn network_sensor(down: u64, up: u64) -> Sensor {
+fn network_sensor(sample: NetworkSample) -> Sensor {
+    let (down, up) = sample.rate;
     let level_text = format!("\u{2193} {}{SPEED_GAP}\u{2191} {}", speed_text(down), speed_text(up));
-    Sensor { status: DeviceStatus { level_text, ..sensor("net", DeviceKind::Network, -1) }, memory: None, net: Some((down, up)) }
+    Sensor { status: DeviceStatus { level_text, ..sensor("net", DeviceKind::Network, -1) }, memory: None, net: Some(sample) }
 }
 
 // ---- graphics processors -----------------------------------------------------------------------
@@ -697,15 +774,41 @@ mod tests {
         assert_eq!(speed_text(5_368_709_120), "5.0G/s");
         let mut prev = None;
         assert!(network_speed(&mut prev).is_none() && prev.is_some());
-        prev = Some((u64::MAX, u64::MAX, Instant::now() - Duration::from_secs(1)));
-        assert_eq!(network_speed(&mut prev), Some((0, 0)));
-        assert!(network_sensor(1024, 0).status.is_system());
-        assert_eq!(network_sensor(1024, 512).net, Some((1024, 512)));
+        let now = Instant::now();
+        prev = Some((BTreeMap::new(), now - Duration::from_secs(1)));
+        assert_eq!(network_speed(&mut prev).map(|sample| sample.rate), Some((0, 0)));
+        let sample = NetworkSample::new(now, now + Duration::from_secs(1), (1024, 512)).unwrap();
+        assert!(network_sensor(sample).status.is_system());
+        assert_eq!(network_sensor(sample).net, Some(sample));
     }
 
     #[test]
     fn memory_is_read() {
         let (percent, used, total) = memory_load().unwrap();
         assert!((0..=100).contains(&percent) && used > 0 && used <= total);
+    }
+
+    #[test]
+    fn traffic_counts_only_deltas_from_the_same_adapters() {
+        let old = [(1, (100, 500)), (2, (1_000, 2_000)), (3, (30, 50))].into();
+        let new = [(1, (140, 450)), (3, (40, 60)), (4, (9_000, 8_000))].into();
+        assert_eq!(network_delta(&old, &new), (50, 10));
+    }
+
+    #[test]
+    fn traffic_expires_by_elapsed_time_and_does_not_integrate_rounded_rates() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut history = NetworkHistory::default();
+        history.record(NetworkSample::new(at(0), at(2), (11, 9)).unwrap());
+        history.record(NetworkSample::new(at(2), at(7), (7, 13)).unwrap());
+        assert_eq!(history.total(), Some((18, 22)));
+        assert_eq!(history.rates().collect::<Vec<_>>(), [(6, 5), (1, 3)]);
+        history.record(NetworkSample::new(at(300), at(301), (2, 3)).unwrap());
+        assert_eq!(history.total(), Some((9, 16)));
+        history.expire(at(303)); // no new sample arrived
+        assert_eq!(history.total(), Some((2, 3)));
+        history.clear();
+        assert_eq!(history.total(), None);
     }
 }

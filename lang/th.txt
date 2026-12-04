@@ -478,3 +478,4 @@ The processor temperature helper or its driver could not be removed. = ลบโ
 Show the temperature beside the ring = แสดงอุณหภูมิข้างวงแหวน
 Turn red from = เป็นสีแดงตั้งแต่
 Never = ไม่เลย
+Internet speed test (browser)... = ทดสอบความเร็วอินเทอร์เน็ต (ในเบราว์เซอร์)...
