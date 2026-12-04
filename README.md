@@ -662,7 +662,7 @@ Devices that were requested but cannot be supported for now, and why. Most of th
 | Xbox 360-style controller (Zeroplus dongle) | `0C12:1F12` | The dongle shows Windows a wired Xbox pad, which reports no level | [#296](../../issues/296) |
 | G03 Ultra 8K | `363C:FF9E` | No documented protocol | [#302](../../issues/302) |
 | Keychron C100 HE 8K | `3434:044A` | Keychron's stock firmware doesn't report a battery level over USB | [#304](../../issues/304) |
-| Keyboards on `05AC:024F` without the SONiX channel (e.g. Ardor Gaming KATANA) | `05AC:024F` | Same id as the SONiX keyboards BatteryHub reads, but these lack the SONiX battery channel (FF60); their own channel is not documented | [#310](../../issues/310), [#321](../../issues/321), [#400](../../issues/400), [#453](../../issues/453), [#454](../../issues/454), [#465](../../issues/465), [#559](../../issues/559) |
+| Keyboards on `05AC:024F` without the SONiX channel (e.g. Ardor Gaming KATANA) | `05AC:024F` | Same id as the SONiX keyboards BatteryHub reads, but these lack the SONiX battery channel (FF60); their own channel is not documented | [#310](../../issues/310), [#321](../../issues/321), [#400](../../issues/400), [#453](../../issues/453), [#454](../../issues/454), [#465](../../issues/465), [#559](../../issues/559), [#1129](../../issues/1129) |
 | ATK A9 Ultra | `373B:1119` | Not among the documented ATK receiver ids; commands are not guessed | [#316](../../issues/316) |
 | Red Square Kiro | `3554:F511` | Not among the documented CompX ids (Pulsar, VXE, ATK); commands are not guessed | [#322](../../issues/322) |
 | BEITONG dongle under its `20DD` id (e.g. KP70C `20DD:5174`) | `20DD:5174` | That identity answers no battery frame (as found by vigil-watt); with the controller on, the dongle may show as `20BC:...` | — |
@@ -716,12 +716,19 @@ Devices that were requested but cannot be supported for now, and why. Most of th
 | HATOR receiver | `379A:6300` | No documented protocol for HATOR's `379A` receivers; commands are not guessed | [#523](../../issues/523), [#525](../../issues/525) |
 | Redragon M801P-RGB | `25A7:FA09` | No documented battery protocol; commands are not guessed | [#539](../../issues/539) |
 | lunacy one | `C019:1234` | No documented battery protocol; commands are not guessed | [#542](../../issues/542) |
-| Epomaker HE108 | `3151:5038` | No documented battery protocol; commands are not guessed | [#551](../../issues/551) |
+| Epomaker HE108, G84 HE | `3151:5038` | No documented battery protocol; commands are not guessed | [#551](../../issues/551), [#1106](../../issues/1106) |
 | "2.4G Wireless Receiver" | `3485:103A` | No documented battery protocol; commands are not guessed | [#564](../../issues/564) |
 | Ardor Gaming Phantom on `25A7:FA7C` | `25A7:FA7C` | This id is read for the Fantech Helios Go XD5; another mouse on it is not confirmed | [#571](../../issues/571) |
 | Gaming headset (Bluetooth and dongle) | — | GT887: no device id or documented battery read for its dongle. Over Bluetooth it works when Windows shows the level. | [#513](../../issues/513) |
 | HAVİT LİFE NC02H | Bluetooth only | No vendor dongle to read; BatteryHub shows the level only when Windows does in *Settings → Bluetooth & devices* | [#606](../../issues/606) |
 | Epomaker G84 on the "Wireless 2.4G Dongle" | `36B0:3002` | Some keyboards on this dongle (also #406, and a Cidoo QK61 V2 reported on Discord, which also sent nothing by itself in a 15 s recording) answer neither of the two documented reads; confirmed on a G84 in 2.4G mode with Epomaker's app closed | [#590](../../issues/590) |
+| AJAZZ (NACODEX) NJ08 Ultra | `A8A5:2178` | No documented battery read for this id; commands are not guessed | [#1127](../../issues/1127) |
+| picun G2 Pro headset | `0D8C:035A` | No documented battery read for this id; commands are not guessed | [#1115](../../issues/1115) |
+| Edifier HECATE GX03 Ultra headset | `35BB:A217` | No documented battery read for this id; commands are not guessed | [#1116](../../issues/1116) |
+| 8BitDo Retro 18 numpad | `2DC8:5204` | No documented battery read for this id; commands are not guessed | [#1105](../../issues/1105) |
+| SteelSeries Arctis Nova 4X | `1038:12F6` | No documented battery read for this id; commands are not guessed | [#1104](../../issues/1104) |
+| Genesis Zircon 880 Pro 8K | `331A:5032` | No documented battery read for this id; commands are not guessed | [#1102](../../issues/1102) |
+| beyerdynamic MMX 100 Wireless | `2E50:003C` | No documented battery read, and its dongle sends nothing by itself | [#1120](../../issues/1120) |
 
 ## Testing
 
