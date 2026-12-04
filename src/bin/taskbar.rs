@@ -767,6 +767,7 @@ struct App {
     tip_on: HWND,
     /// Strip under the mouse: drawn with the taskbar's hover plate.
     hovered: HWND,
+    hover_item: Option<usize>,
     /// "Show widget on": "all", "main" or the id of one other monitor (cached setting).
     choice: String,
     /// The widget is shown only on another monitor: the main taskbar's strip is hidden.
@@ -1112,20 +1113,31 @@ struct Target {
 
 /// The render `px` on the taskbar's hover plate: a rounded, slightly lighter (dark taskbar) or
 /// darker (light taskbar) rectangle behind the content, like the taskbar's own buttons.
-fn lit_pixels(px: &[u32], size: SIZE, s: f32, light: bool) -> Vec<u32> {
-    let (w, h) = (size.cx, size.cy);
+fn lit_pixels(view: &View, item: Option<usize>, light: bool) -> Vec<u32> {
+    let Some(&(start, end, _)) = view.hits.iter().find(|h| Some(h.2) == item) else { return Vec::new() };
+    let stride = view.size.cx;
+    let limit = if view.vertical { view.size.cy } else { stride };
+    let start = start.clamp(0, limit);
+    let extent = end.clamp(start, limit) - start;
+    if extent == 0 { return Vec::new() }
+    let (w, h) = if view.vertical { (stride, extent) } else { (extent, view.size.cy) };
+    if w <= 0 || h <= 0 { return Vec::new() }
+    let s = view.scale;
     let mut plate = Canvas { w, h, px: vec![0; (w * h).max(0) as usize] };
     let (color, alpha) = if light { (rgb(0, 0, 0), 14) } else { (rgb(255, 255, 255), 21) };
     plate.round_rect((4.0 * s).round() as i32, (4.0 * s).round() as i32, color, alpha);
-    px.iter()
-        .zip(&plate.px)
-        .map(|(&c, &p)| {
+    let mut pixels = view.px.clone();
+    for (y, row) in plate.px.chunks_exact(w as usize).enumerate() {
+        let offset = if view.vertical { (start as usize + y) * stride as usize } else { y * stride as usize + start as usize };
+        for (dest, &p) in pixels[offset..offset + row.len()].iter_mut().zip(row) {
+            let c = *dest;
             // Content over the plate, both premultiplied.
             let inv = 255 - (c >> 24);
             let ch = |sh: u32| (((c >> sh) & 0xFF) + ((p >> sh) & 0xFF) * inv / 255).min(255);
-            ch(24) << 24 | ch(16) << 16 | ch(8) << 8 | ch(0)
-        })
-        .collect()
+            *dest = ch(24) << 24 | ch(16) << 16 | ch(8) << 8 | ch(0);
+        }
+    }
+    pixels
 }
 
 thread_local! {
@@ -3243,7 +3255,7 @@ impl App {
         self.show_bar = own_show_bar;
         v.scale = t.s;
         v.vertical = t.vertical;
-        v.lit = if strip == self.hovered { lit_pixels(&v.px, v.size, t.s, self.light) } else { Vec::new() };
+        v.lit = if strip == self.hovered { lit_pixels(v, self.hover_item, self.light) } else { Vec::new() };
         v.items = items;
         v.ring_width = None;
     }
@@ -4091,16 +4103,17 @@ impl App {
     }
 
     /// Shows or removes the hover plate when the mouse enters or leaves a strip.
-    fn set_hovered(&mut self, on: HWND) {
-        if on == self.hovered {
+    fn set_hovered(&mut self, on: HWND, item: Option<usize>) {
+        if on == self.hovered && item == self.hover_item {
             return;
         }
+        self.hover_item = item;
         let old = std::mem::replace(&mut self.hovered, on);
         let light = self.light;
         if !on.0.is_null()
             && let Some(v) = self.view_mut(on)
         {
-            v.lit = lit_pixels(&v.px, v.size, v.scale, light);
+            v.lit = lit_pixels(v, item, light);
         }
         for strip in [old, on] {
             if !strip.0.is_null() && is_our_strip(strip) {
@@ -6243,7 +6256,7 @@ impl App {
         self.tracking = false;
         // The mouse is off the strip: drop the highlight. A hover card (and a clicked card in the
         // "mouse leaves" mode) gets the away timer; the default clicked card waits for a click.
-        self.set_hovered(HWND::default());
+        self.set_hovered(HWND::default(), None);
         if !self.card.0.is_null() && self.card_anim.visible && self.card_anim.showing {
             if closes_when_away(self.card_pinned.is_some(), self.card_dismiss) {
                 self.card_away = Some(Instant::now());
@@ -6631,11 +6644,11 @@ impl App {
         }
         // A pinned card owns the hover state: no highlight while it is open.
         if self.card_pinned.is_some() {
-            self.set_hovered(HWND::default());
+            self.set_hovered(HWND::default(), None);
             return;
         }
         // The hover highlight (like Windows' own taskbar buttons) in every mode, "Nothing" included.
-        self.set_hovered(on);
+        self.set_hovered(on, hit.map(|(index, _, _)| index));
         if self.tip.0.is_null() {
             return;
         }
@@ -6716,7 +6729,7 @@ impl App {
             self.stop_watching_clicks();
         }
         // The click card is independent of hover: no highlighted strip under the pinned card.
-        self.set_hovered(HWND::default());
+        self.set_hovered(HWND::default(), None);
     }
 
     /// The short tooltip ("Mouse: 80% (charging)") above (or beside) device `i` of `strip`.
@@ -6759,7 +6772,7 @@ impl App {
     }
 
     fn hide_tip(&mut self) {
-        self.set_hovered(HWND::default());
+        self.set_hovered(HWND::default(), None);
         self.card_pinned = None;
         self.card_away = None;
         self.card_scrub = None;
@@ -11278,6 +11291,28 @@ mod tests {
         fs::remove_file(&path).unwrap();
         fs::remove_dir(path.parent().unwrap()).unwrap();
         assert!(history.latest("mouse").is_none() && saved.latest("mouse").is_none());
+    }
+
+    #[test]
+    fn hover_plate_stays_in_the_device_hit_range() {
+        for vertical in [false, true] {
+            let (w, h) = if vertical { (24, 64) } else { (64, 24) };
+            let view = View {
+                size: SIZE { cx: w, cy: h },
+                px: vec![0; (w * h) as usize],
+                hits: vec![(0, 32, 0), (32, 64, 1)],
+                scale: 1.0, vertical, ..Default::default()
+            };
+            for index in [0, 1] {
+                let pixels = lit_pixels(&view, Some(index), false);
+                assert!(pixels.iter().any(|&p| p != 0));
+                for (i, &p) in pixels.iter().enumerate() {
+                    let coordinate = if vertical { i / w as usize } else { i % w as usize };
+                    if coordinate / 32 != index { assert_eq!(p, 0); }
+                }
+            }
+            assert!(lit_pixels(&view, None, false).is_empty());
+        }
     }
 
     #[test]
