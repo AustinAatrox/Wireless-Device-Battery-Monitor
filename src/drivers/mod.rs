@@ -93,6 +93,7 @@ pub mod keychron;
 pub mod keychron_nape;
 pub mod kraken_v3pro;
 pub mod kraken_v4;
+pub mod leobog_gm5_se;
 pub mod logitech;
 pub mod logitech_g321;
 pub mod logitech_g325;
