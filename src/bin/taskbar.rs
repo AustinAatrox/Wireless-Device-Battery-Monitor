@@ -4530,9 +4530,9 @@ impl App {
             "main" => (Vec::new(), false),
             id => {
                 let ids: Vec<String> = others.iter().map(|b| monitor_id(*b)).collect();
-                match find_monitor(&ids, id) {
-                    Some(i) => (vec![others[i]], true),
-                    None => (Vec::new(), false), // that monitor is not connected: main taskbar meanwhile
+                match find_monitor(&monitor_id(self.taskbar), &ids, id) {
+                    Some(SelectedMonitor::Other(i)) => (vec![others[i]], true),
+                    Some(SelectedMonitor::Main) | None => (Vec::new(), false),
                 }
             }
         }
@@ -5364,7 +5364,7 @@ impl App {
         let due = self.history_saved.is_none_or(|t| t.elapsed().as_secs() >= batteryhub::history::STEP_SECS);
         if self.history.is_dirty() && (due || live) {
             let main = self.main.0 as usize;
-            let started = self.history_writer.start(&self.history, history_path(), move || unsafe {
+            let started = self.history_writer.start(&mut self.history, history_path(), move || unsafe {
                 let _ = PostMessageW(Some(HWND(main as *mut c_void)), WM_HISTORY_SAVED, WPARAM(0), LPARAM(0));
             });
             if started {
@@ -6789,13 +6789,15 @@ impl App {
 
     /// True when the caller must not start a read now: a game is full screen (#1036), or it just
     /// left and the one full read that makes up for the skipped ones starts here.
-    fn game_pause(&mut self) -> bool {
-        if paused_for_game() {
+    fn game_pause(&mut self, paused: bool) -> bool {
+        if paused {
             self.poll_skipped = true;
             return true;
         }
         let skipped = std::mem::take(&mut self.poll_skipped);
-        if skipped {
+        if skipped && self.polling {
+            self.pending_change = true;
+        } else if skipped {
             self.start_poll();
         }
         skipped
@@ -7025,6 +7027,9 @@ impl App {
         }
         if now.saturating_sub(self.forgot_at) >= 3600 {
             self.forgot_at = now;
+            if self.history.recover(&history_path()).is_err() {
+                return;
+            }
             let gone = settings::forget_unseen(SETTINGS_KEY, now);
             if !gone.is_empty() {
                 dbg_log(&format!("forgot devices not seen for 7 days: {gone:?}"));
@@ -7235,15 +7240,18 @@ impl App {
         }
     }
 
-    /// Deletes every measurement of a device; it is measured again from the next reading.
-    fn reset_history(&mut self, key: &str) {
-        self.history.flush();
-        self.history.remove(key);
-        self.history.mark_dirty();
-        self.save_history_now();
+    fn edit_history(&mut self, edit: impl FnOnce(&mut batteryhub::history::History)) -> std::io::Result<()> {
+        commit_history_edit(&mut self.history, &mut self.history_writer, &history_path(), edit)
+            .inspect_err(|e| dbg_log(&format!("cannot change battery history: {e}")))?;
         self.card_cache.clear();
         batteryhub::dashboard::notify_history_changed();
-        dbg_log(&format!("measurements of {key} deleted"));
+        Ok(())
+    }
+
+    /// Deletes every measurement of a device; it is measured again from the next reading.
+    fn reset_history(&mut self, key: &str) -> std::io::Result<()> {
+        let connections = settings::connection_keys(&self.merged, key);
+        self.edit_history(|h| { h.remove_connections(&connections); })
     }
 
     /// A level that drops to 0 % at once from more than a few percent is a misread more often than
@@ -7299,16 +7307,23 @@ impl App {
     /// "Delete device" in the dashboard: forgets a disconnected device altogether (measurements,
     /// settings and its entry). A device that is connected right now is left alone.
     fn delete_device(&mut self, key: &str) -> bool {
-        if self.devices.get(key).is_some_and(|t| t.status.connected) {
+        let connections = settings::connection_keys(&self.merged, key);
+        if connections.iter().any(|k| self.devices.get(k).is_some_and(|t| t.status.connected)) {
             return false;
         }
-        self.devices.remove(key);
-        self.order.retain(|k| k != key);
-        self.reset_history(key);
+        if self.reset_history(key).is_err() {
+            return false;
+        }
         settings::forget_device(SETTINGS_KEY, key);
-        self.kept.remove(key);
-        self.low_battery.forget(key);
-        self.vibrations.forget(key);
+        self.order.retain(|k| !connections.contains(k));
+        for k in &connections {
+            self.devices.remove(k);
+            self.kept.remove(k);
+            self.known_saved.remove(k);
+            self.seen_saved.remove(k);
+            self.low_battery.forget(k);
+            self.vibrations.forget(k);
+        }
         self.saved_order = settings::order(SETTINGS_KEY);
         self.names = settings::names(SETTINGS_KEY);
         self.merged = settings::merged_targets(SETTINGS_KEY);
@@ -7396,12 +7411,11 @@ impl App {
         }
     }
 
-    fn poll_for_vibration(&mut self) {
+    fn poll_for_vibration(&mut self, paused: bool) {
+        if self.game_pause(paused) {
+            return;
+        }
         unsafe {
-            let _ = KillTimer(Some(self.main), TIMER_VIBRATION);
-            if self.vibrations.next_deadline().is_none() {
-                return;
-            }
             if self.polling {
                 SetTimer(Some(self.main), TIMER_VIBRATION, 1000, None);
             } else {
@@ -8457,19 +8471,28 @@ fn monitor_model(id: &str) -> &str {
     id[a..].find('#').map(|b| &id[a..a + b]).unwrap_or("")
 }
 
-/// Index of the chosen monitor among `ids`, or None when it is not connected. A saved id that
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SelectedMonitor {
+    Main,
+    Other(usize),
+}
+
+/// The chosen monitor, or None when it is not connected. A saved id that
 /// matches none exactly still matches the only connected monitor of the same model (a laptop
 /// panel's id changes when a MUX switch moves it to the other GPU).
-fn find_monitor(ids: &[String], choice: &str) -> Option<usize> {
-    if let Some(i) = ids.iter().position(|i| i == choice) {
-        return Some(i);
+fn find_monitor(primary: &str, others: &[String], choice: &str) -> Option<SelectedMonitor> {
+    let monitors = std::iter::once((SelectedMonitor::Main, primary))
+        .chain(others.iter().enumerate().map(|(i, id)| (SelectedMonitor::Other(i), id.as_str())));
+    if let Some((monitor, _)) = monitors.clone().find(|(_, id)| *id == choice) {
+        return Some(monitor);
     }
     let model = monitor_model(choice);
     if model.is_empty() {
         return None;
     }
-    let same: Vec<usize> = (0..ids.len()).filter(|&i| monitor_model(&ids[i]) == model).collect();
-    (same.len() == 1).then(|| same[0])
+    let mut same = monitors.filter(|(_, id)| monitor_model(id) == model);
+    let (monitor, _) = same.next()?;
+    same.next().is_none().then_some(monitor)
 }
 
 /// A strip window created by this process (a handle that outlived Explorer may have been reused by
@@ -8680,7 +8703,7 @@ unsafe fn show_menu(from: Option<HWND>) {
         // One menu at a time. While it is up, `MENU_OPEN` also keeps the widget from popping out
         // (see `place`): a second right-click here would nest menus and leave the flag out of sync.
         let Some(guard) = MenuGuard::enter() else { return };
-        let (main, devices, renamed, hidden, vertical, units) = with_app(|a| {
+        let (main, taskbar, devices, renamed, hidden, vertical, units) = with_app(|a| {
             a.hide_tip();
             a.menu_on = from.filter(|h| a.view(*h).is_some()).unwrap_or(a.strip);
             let renamed: HashSet<String> = a.names.keys().cloned().collect();
@@ -8694,7 +8717,7 @@ unsafe fn show_menu(from: Option<HWND>) {
                 sensors.sort_by_key(|s| order.iter().position(|k| *k == s.key).unwrap_or(usize::MAX));
                 devices.extend(sensors);
             }
-            (a.main, devices, renamed, look.hidden, a.vertical, a.temperature_unit)
+            (a.main, a.taskbar, devices, renamed, look.hidden, a.vertical, a.temperature_unit)
         })
         .unwrap_or_default();
         // Known connections that are off now: they can be joined too (#818).
@@ -8921,7 +8944,11 @@ unsafe fn show_menu(from: Option<HWND>) {
                     let checked = match choice.as_str() {
                         "all" => ID_MONITOR_ALL,
                         "main" => ID_MONITOR_MAIN,
-                        id => find_monitor(&ids, id).map(|i| ID_MONITOR_FIRST + i).unwrap_or(ID_MONITOR_GONE),
+                        id => match find_monitor(&monitor_id(taskbar), &ids, id) {
+                            Some(SelectedMonitor::Main) => ID_MONITOR_MAIN,
+                            Some(SelectedMonitor::Other(i)) => ID_MONITOR_FIRST + i,
+                            None => ID_MONITOR_GONE,
+                        },
                     };
                     for (i, (_, label)) in others.iter().enumerate() {
                         let _ = AppendMenuW(sub, MF_STRING, ID_MONITOR_FIRST + i, &windows::core::HSTRING::from(trf("{monitor} only", &[("monitor", label)])));
@@ -9645,6 +9672,30 @@ const BATTERY_ONLY_QUESTION: &str = n_(
     "Use Battery only for {name}?\n\nIts battery history and statistics are deleted, and from now on nothing is recorded or worked out for it: only its level is shown. This cannot be undone."
 );
 
+/// Stage explicit edits until the complete history is available and the writer has saved them.
+fn commit_history_edit(
+    history: &mut batteryhub::history::History,
+    writer: &mut batteryhub::history::HistoryWriter,
+    path: &std::path::Path,
+    edit: impl FnOnce(&mut batteryhub::history::History),
+) -> std::io::Result<()> {
+    history.recover(path)?;
+    let mut updated = history.clone();
+    edit(&mut updated);
+    writer.save_now(&mut updated, path)?;
+    *history = updated;
+    Ok(())
+}
+
+fn menu_history_edit(edit: impl FnOnce(&mut App) -> std::io::Result<()>) -> bool {
+    let Some((main, result)) = with_app(|a| (a.main, edit(a))) else { return false };
+    if let Err(error) = result {
+        batteryhub::dashboard::show_history_error(main, &error);
+        return false;
+    }
+    true
+}
+
 fn confirm_reset(main: HWND, d: &DeviceStatus) {
     let text = batteryhub::dashboard::reset_question(&d.name);
     let answer = unsafe {
@@ -9656,7 +9707,7 @@ fn confirm_reset(main: HWND, d: &DeviceStatus) {
         )
     };
     if answer == IDYES {
-        with_app(|a| a.reset_history(&d.key));
+        menu_history_edit(|a| a.reset_history(&d.key));
     }
 }
 
@@ -9749,17 +9800,12 @@ fn device_action(d: &DeviceStatus, action: settings::DeviceAction, devices: &[De
                         MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND,
                     )
                 };
-                if answer != IDYES {
+                if answer != IDYES || !menu_history_edit(|a| a.reset_history(&d.key)) {
                     return;
                 }
             }
             settings::set_battery_only(SETTINGS_KEY, &d.key, on);
-            with_app(|a| {
-                if on {
-                    a.reset_history(&d.key);
-                }
-                a.card_cache.clear();
-            });
+            with_app(|a| a.card_cache.clear());
         }
         DeviceAction::ToggleGlow => {
             settings::set_glow(SETTINGS_KEY, &d.key, !settings::glow(SETTINGS_KEY, &d.key));
@@ -9889,8 +9935,7 @@ fn join_devices(from: &DeviceStatus, to: &DeviceStatus) {
         )
     };
     if answer == IDYES {
-        perform_join(from, to);
-        if !to.connected {
+        if perform_join(from, to) && !to.connected {
             // Read again: the live connection now shows under the one that is off.
             with_app(|a| a.manual_refresh(true));
         }
@@ -9914,24 +9959,24 @@ fn on_same_name_prompt() {
     }
 }
 
-fn perform_join(from: &DeviceStatus, to: &DeviceStatus) {
-    with_app(|a| {
-        a.save_history_now();
+fn perform_join(from: &DeviceStatus, to: &DeviceStatus) -> bool {
+    let first_join = !settings::merged_targets(SETTINGS_KEY).values().any(|t| *t == to.key);
+    if !menu_history_edit(|a| a.edit_history(|h| {
         // Both as they were, for a separation; the kept one from before its first join only.
-        if !settings::merged_targets(SETTINGS_KEY).values().any(|t| *t == to.key) {
-            a.history.keep_before_join(&to.key);
+        if first_join {
+            h.keep_before_join(&to.key);
         }
-        a.history.keep_before_join(&from.key);
-        a.history.merge_series(&from.key, &to.key, batteryhub::history::gap_limit(refresh_minutes()));
-        a.history.mark_dirty();
-        a.save_history_now();
-        batteryhub::dashboard::notify_history_changed();
-    });
+        h.keep_before_join(&from.key);
+        h.merge_series(&from.key, &to.key, batteryhub::history::gap_limit(refresh_minutes()));
+    })) {
+        return false;
+    }
     settings::move_device_settings(SETTINGS_KEY, &from.key, &to.key);
     settings::set_merged(SETTINGS_KEY, &from.key, &to.key);
     settings::clear_separated(SETTINGS_KEY, &from.key);
     settings::clear_separated(SETTINGS_KEY, &to.key);
     reload_after_merge();
+    true
 }
 
 /// Undoes a join (#644). The menu entry is on the kept device, so clear every connection joined into
@@ -9947,6 +9992,13 @@ fn separate_device(key: &str) {
     if !keys.iter().any(|k| k == key) {
         keys.push(key.to_string());
     }
+    if !menu_history_edit(|a| a.edit_history(|h| {
+        for key in &keys {
+            h.back_to_before_join(key);
+        }
+    })) {
+        return;
+    }
     for member in &keys {
         settings::clear_merged(SETTINGS_KEY, member);
         if let Some(target) = map.get(member) {
@@ -9954,15 +10006,6 @@ fn separate_device(key: &str) {
         }
     }
     settings::mark_separated(SETTINGS_KEY, &keys);
-    with_app(|a| {
-        for k in &keys {
-            a.history.back_to_before_join(k);
-        }
-        a.history.mark_dirty();
-        a.save_history_now();
-        a.card_cache.clear();
-        batteryhub::dashboard::notify_history_changed();
-    });
     reload_after_merge();
     // The joined connection was removed from the strip while merged. Read again right away so both
     // devices appear at once instead of waiting for the next interval.
@@ -10617,23 +10660,28 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             WM_TIMER => {
                 with_app(|a| match wp.0 {
                     TIMER_POLL => {
-                        if !a.game_pause() {
+                        if !a.game_pause(paused_for_game()) {
                             a.start_poll();
                         }
                     }
                     TIMER_DEVCHANGE => {
                         let _ = KillTimer(Some(hwnd), TIMER_DEVCHANGE);
                         a.devchange = true;
-                        if !a.game_pause() {
+                        if !a.game_pause(paused_for_game()) {
                             a.start_poll();
                         }
                     }
                     TIMER_QUICK => {
-                        if !a.game_pause() {
+                        if !a.game_pause(paused_for_game()) {
                             a.start_quick();
                         }
                     }
-                    TIMER_VIBRATION => a.poll_for_vibration(),
+                    TIMER_VIBRATION => {
+                        let _ = KillTimer(Some(hwnd), TIMER_VIBRATION);
+                        if a.vibrations.next_deadline().is_some() {
+                            a.poll_for_vibration(paused_for_game());
+                        }
+                    }
                     TIMER_NOTIFY => {
                         a.end_notify();
                         a.show_next_low();
@@ -10715,7 +10763,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             WM_FOREGROUND => {
                 with_app(|a| {
                     if a.poll_skipped {
-                        a.game_pause();
+                        a.game_pause(paused_for_game());
                     }
                     if a.strip_popup {
                         a.place();
@@ -10824,7 +10872,8 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 let cds = &*(lp.0 as *const windows::Win32::System::DataExchange::COPYDATASTRUCT);
                 if cds.dwData == batteryhub::dashboard::COPY_RESET && !cds.lpData.is_null() {
                     let key = String::from_utf8_lossy(std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize)).to_string();
-                    with_app(|a| a.reset_history(&key));
+                    let reset = with_app(|a| a.reset_history(&key).is_ok()).unwrap_or(false);
+                    return LRESULT(reset as isize);
                 } else if cds.dwData == batteryhub::dashboard::COPY_DELETE && !cds.lpData.is_null() {
                     let key = String::from_utf8_lossy(std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize)).to_string();
                     let deleted = with_app(|a| a.delete_device(&key)).unwrap_or(false);
@@ -11117,6 +11166,37 @@ fn main() {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_history_change_waits_for_the_original_file_and_a_successful_save() {
+        use batteryhub::history::{History, HistoryWriter, gap_limit, now_secs};
+        use std::{fs, os::windows::fs::OpenOptionsExt};
+
+        let edition = format!("Test-history-edit-{}", std::process::id());
+        let path = History::path(&edition);
+        let now = now_secs();
+        let mut original = History::default();
+        original.record("mouse", now, 80, false, false, gap_limit(1));
+        original.save_to(&path).unwrap();
+        let lock = || fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+        let guard = lock();
+        let mut history = History::load(&edition, r"Software\BatteryHubTestUnused");
+        let mut writer = HistoryWriter::default();
+        assert!(super::commit_history_edit(&mut history, &mut writer, &path, |_| panic!("edit ran while original file was unavailable")).is_err());
+        drop(guard);
+        history.recover(&path).unwrap();
+
+        let guard = lock();
+        let remove = |h: &mut History| { h.remove("mouse"); };
+        assert!(super::commit_history_edit(&mut history, &mut writer, &path, remove).is_err());
+        assert_eq!(history.latest("mouse").unwrap().level, 80);
+        drop(guard);
+        super::commit_history_edit(&mut history, &mut writer, &path, remove).unwrap();
+        let saved = History::decode(&fs::read(&path).unwrap());
+        fs::remove_file(&path).unwrap();
+        fs::remove_dir(path.parent().unwrap()).unwrap();
+        assert!(history.latest("mouse").is_none() && saved.latest("mouse").is_none());
+    }
+
+    #[test]
     fn only_a_window_that_covers_its_monitor_counts_as_full_screen() {
         let screen = super::RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
         assert!(super::covers(screen, screen));
@@ -11155,16 +11235,29 @@ mod tests {
     #[test]
     fn monitor_choice_uses_stable_identity() {
         let ids = [r"\\?\DISPLAY#AUO7EAD#4&123456#0&0#{monitor}".to_string(), r"\\?\DISPLAY#GSM5C7A#5&abcdef#0&0#{monitor}".to_string()];
-        assert_eq!(find_monitor(&ids, &ids[1]), Some(1));
+        let primary = r"\\.\DISPLAY1";
+        assert_eq!(find_monitor(primary, &ids, &ids[1]), Some(SelectedMonitor::Other(1)));
         // A MUX switch can change the instance part while the laptop panel keeps its model.
-        assert_eq!(find_monitor(&ids, r"\\?\DISPLAY#AUO7EAD#9&new-instance#0&0#{monitor}"), Some(0));
-        assert_eq!(find_monitor(&ids, r"\\?\DISPLAY#UNKNOWN#4&123456#0&0#{monitor}"), None);
-        assert_eq!(find_monitor(&ids, r"\\.\DISPLAY9"), None);
+        assert_eq!(find_monitor(primary, &ids, r"\\?\DISPLAY#AUO7EAD#9&new-instance#0&0#{monitor}"), Some(SelectedMonitor::Other(0)));
+        assert_eq!(find_monitor(primary, &ids, r"\\?\DISPLAY#UNKNOWN#4&123456#0&0#{monitor}"), None);
+        assert_eq!(find_monitor(primary, &ids, r"\\.\DISPLAY9"), None);
 
-        let fallback = [r"\\.\DISPLAY1".to_string(), r"\\.\DISPLAY2".to_string()];
-        assert_eq!(find_monitor(&fallback, r"\\.\DISPLAY2"), Some(1));
+        let fallback = [r"\\.\DISPLAY2".to_string()];
+        assert_eq!(find_monitor(primary, &fallback, r"\\.\DISPLAY2"), Some(SelectedMonitor::Other(0)));
         let twins = [ids[0].clone(), r"\\?\DISPLAY#AUO7EAD#8&another-panel#0&0#{monitor}".to_string()];
-        assert_eq!(find_monitor(&twins, r"\\?\DISPLAY#AUO7EAD#9&new-instance#0&0#{monitor}"), None);
+        assert_eq!(find_monitor(primary, &twins, r"\\?\DISPLAY#AUO7EAD#9&new-instance#0&0#{monitor}"), None);
+    }
+
+    #[test]
+    fn monitor_choice_follows_the_selected_display_when_it_becomes_primary() {
+        let selected = r"\\?\DISPLAY#AUO7EAD#1&panel#{monitor}";
+        let twin = r"\\?\DISPLAY#AUO7EAD#2&panel#{monitor}".to_string();
+        let stale = r"\\?\DISPLAY#AUO7EAD#old&panel#{monitor}";
+        let others = [twin];
+        assert_eq!(find_monitor(selected, &others, selected), Some(SelectedMonitor::Main));
+        assert_eq!(find_monitor(selected, &others, &others[0]), Some(SelectedMonitor::Other(0)));
+        assert_eq!(find_monitor(selected, &others, stale), None);
+        assert_eq!(find_monitor(selected, &[], stale), Some(SelectedMonitor::Main));
     }
 
     #[test]
@@ -11843,6 +11936,24 @@ mod tests {
         let (icons, _, text, _, _) = app.strip_fonts(1.0);
         assert_eq!(p[0].m.a, device_icon(&speaker(-1), icons, false).a);
         assert_eq!(p[1].m.a, mask("?", text, false).a);
+    }
+
+    #[test]
+    fn vibration_poll_waits_for_game_exit_and_manual_refresh_can_still_request_a_read() {
+        // A read already in flight lets us observe follow-up requests without querying hardware.
+        let mut app = App { polling: true, ..Default::default() };
+        app.poll_for_vibration(true);
+        assert!(app.poll_skipped);
+        assert!(!app.pending_change);
+
+        assert!(app.game_pause(false));
+        assert!(std::mem::take(&mut app.pending_change));
+        assert!(!app.game_pause(false));
+        assert!(!app.pending_change);
+
+        app.poll_for_vibration(true);
+        app.manual_refresh(true);
+        assert!(app.manual && app.forget && app.pending_change);
     }
 
     #[test]

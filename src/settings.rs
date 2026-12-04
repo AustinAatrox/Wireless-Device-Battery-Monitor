@@ -641,14 +641,8 @@ fn delete_device_values(settings_key: &str, device_keys: &[impl AsRef<str>]) {
 /// Deletes every setting BatteryHub keeps for one device (name, order, warning levels, colours,
 /// hover, when it was last seen and what it was): "Delete device" in the dashboard.
 pub fn forget_device(settings_key: &str, device_key: &str) {
-    delete_device_values(settings_key, &[device_key]);
-    // Connections joined into it have no device to be read as any more.
-    for (member, target) in merged_targets(settings_key) {
-        if target == device_key {
-            clear_merged(settings_key, &member);
-            delete_device_values(settings_key, &[member]);
-        }
-    }
+    let keys = connection_keys(&merged_targets(settings_key), device_key);
+    delete_device_values(settings_key, &keys);
 }
 
 // ---- two connections of one device (#644) ------------------------------------------------------
@@ -725,6 +719,14 @@ pub fn merged_members(map: &HashMap<String, String>, key: &str) -> Vec<String> {
     map.iter().filter(|(member, target)| *member == key || *target == key).map(|(member, _)| member.clone()).collect()
 }
 
+/// All connection keys of a physical device, including its kept key.
+pub fn connection_keys(map: &HashMap<String, String>, key: &str) -> Vec<String> {
+    let root = resolve_merged(map, key);
+    let mut keys: Vec<String> = map.keys().filter(|k| **k != root && resolve_merged(map, k) == root).cloned().collect();
+    keys.push(root);
+    keys
+}
+
 /// Invisible per-device mark left after a join is undone. It keeps "Separate" from being offered
 /// again on a device that is already apart; it is never shown in the UI.
 pub fn mark_separated(settings_key: &str, keys: &[String]) {
@@ -792,8 +794,7 @@ pub fn move_device_settings(settings_key: &str, from: &str, to: &str) {
         let (Some(dst), Some(src)) = (inst::create(HKCU, &sub(settings_key, name)), inst::open(HKCU, &sub(settings_key, name), false)) else {
             continue;
         };
-        let has_dst = dst.get(to).is_some_and(|v| !v.is_empty() && v != "0x00000000");
-        if !has_dst
+        if dst.get(to).is_none()
             && dst.copy_value(&src, from, to)
             && let Some(copied) = inst::create(HKCU, &before_join(settings_key, "Copied"))
         {
@@ -900,10 +901,10 @@ pub fn forget_unseen(settings_key: &str, now: u64) -> Vec<String> {
     if !undated.is_empty() {
         mark_seen(settings_key, &undated, now);
     }
-    let stay = kept(settings_key);
-    let mut gone = expired(&seen, &merged_targets(settings_key), now);
-    // A device kept on the taskbar is not forgotten while it is away.
-    gone.retain(|k| !stay.contains(k));
+    let merged = merged_targets(settings_key);
+    let kept_roots: HashSet<_> = kept(settings_key).iter().map(|k| resolve_merged(&merged, k)).collect();
+    let mut gone = expired(&seen, &merged, now);
+    gone.retain(|k| !kept_roots.contains(&resolve_merged(&merged, k)));
     if gone.is_empty() {
         return gone;
     }
@@ -1477,6 +1478,59 @@ mod tests {
         assert_eq!(resolve_merged(&map, "a"), "c");
         assert_eq!(resolve_merged(&map, "c"), "c");
         assert_eq!(resolve_merged(&map, "x"), "x"); // a cycle does not loop forever
+    }
+
+    #[test]
+    fn joining_preserves_an_explicit_zero_on_the_kept_connection() {
+        let key = format!(r"Software\BatteryHubTest-join-zero-{}", std::process::id());
+        assert!(set_card_chart(&key, "receiver", false));
+        assert!(set_card_chart(&key, "cable", true));
+        move_device_settings(&key, "cable", "receiver");
+        assert!(set_merged(&key, "cable", "receiver"));
+        let while_joined = card_chart(&key, "receiver");
+        assert!(clear_merged(&key, "cable"));
+        restore_device_settings(&key, "cable", "receiver");
+        let after_separation = (card_chart(&key, "receiver"), card_chart(&key, "cable"));
+        assert!(inst::delete_tree(HKCU, &key));
+        assert!(!while_joined);
+        assert_eq!(after_separation, (false, true));
+    }
+
+    #[test]
+    fn keeping_a_device_also_keeps_its_joined_connections_until_unpinned() {
+        let key = format!(r"Software\BatteryHubTest-keep-joined-{}", std::process::id());
+        let devices = ["receiver", "cable", "bluetooth"].map(String::from);
+        assert!(mark_seen(&key, &devices, 100));
+        for member in &devices[1..] {
+            move_device_settings(&key, member, "receiver");
+            assert!(set_merged(&key, member, "receiver"));
+        }
+        assert!(set_kept(&key, "receiver", true));
+        let now = 101 + FORGET_SECS;
+        let forgotten_while_kept = forget_unseen(&key, now);
+        let aliases = merged_targets(&key);
+        assert!(set_kept(&key, "receiver", false));
+        let forgotten_after_unpin: HashSet<_> = forget_unseen(&key, now + 1).into_iter().collect();
+        assert!(inst::delete_tree(HKCU, &key));
+        assert!(forgotten_while_kept.is_empty());
+        assert_eq!(aliases.len(), 2);
+        assert_eq!(forgotten_after_unpin, devices.into_iter().collect());
+    }
+
+    #[test]
+    fn forgetting_a_joined_device_by_an_old_connection_key_forgets_the_group() {
+        let key = format!(r"Software\BatteryHubTest-forget-joined-{}", std::process::id());
+        for connection in ["cable", "receiver", "bluetooth", "cable-extra"] {
+            assert!(set_known(&key, connection, connection));
+        }
+        assert!(set_merged(&key, "cable", "receiver"));
+        assert!(set_merged(&key, "bluetooth", "receiver"));
+        forget_device(&key, "cable");
+        let remaining = known(&key);
+        let aliases = merged_targets(&key);
+        assert!(inst::delete_tree(HKCU, &key));
+        assert_eq!(remaining, [("cable-extra".into(), "cable-extra".into())]);
+        assert!(aliases.is_empty());
     }
 
     #[test]

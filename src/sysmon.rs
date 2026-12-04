@@ -16,6 +16,7 @@
 //! which draws them in a widget of their own: they are never battery devices.
 #![cfg(windows)]
 
+use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -116,7 +117,7 @@ fn read_loop(target: WindowTarget, msg: u32) {
     let mut gpu = Gpu::default();
     let mut gpu_temp = GpuTemperature::default();
     // Bytes received and sent by the last read, and when.
-    let mut net_prev: Option<(u64, u64, Instant)> = None;
+    let mut net_prev = None;
     // The loads are counted between two reads. Prime them so the first result includes the loads.
     if enabled().loads {
         cpu_load(&mut cpu_prev);
@@ -240,34 +241,51 @@ fn memory_load() -> Option<(i32, u64, u64)> {
 
 // ---- network ----------------------------------------------------------------------------------
 
-/// Bytes received and sent by the machine's network cards since they started. Only real cards that
+/// Bytes received and sent by each interface since it started, keyed by its LUID.
+type NetworkCounters = HashMap<u64, (u64, u64)>;
+
+/// Read the byte counters of the machine's network cards. Only real cards that
 /// are up: a VPN or a virtual adapter carries the same bytes once more.
-fn network_bytes() -> Option<(u64, u64)> {
+fn network_bytes() -> Option<NetworkCounters> {
     let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
     unsafe {
         if GetIfTable2(&mut table).0 != 0 || table.is_null() {
             return None;
         }
         let rows = std::slice::from_raw_parts((&raw const (*table).Table).cast::<MIB_IF_ROW2>(), (*table).NumEntries as usize);
-        let sum = rows
+        let counters = rows
             .iter()
             // Bit 0: a hardware interface; bit 1: a filter on top of one.
             .filter(|r| r.InterfaceAndOperStatusFlags._bitfield & 0b11 == 1 && r.OperStatus == IfOperStatusUp)
-            .fold((0u64, 0u64), |s, r| (s.0.saturating_add(r.InOctets), s.1.saturating_add(r.OutOctets)));
+            .map(|r| (r.InterfaceLuid.Value, (r.InOctets, r.OutOctets)))
+            .collect();
         FreeMibTable(table.cast());
-        Some(sum)
+        Some(counters)
     }
 }
 
 /// Bytes a second down and up since the previous read (None on the first one).
-fn network_speed(prev: &mut Option<(u64, u64, Instant)>) -> Option<(u64, u64)> {
-    let (down, up) = network_bytes()?;
+fn network_speed(prev: &mut Option<(NetworkCounters, Instant)>) -> Option<(u64, u64)> {
+    let counters = network_bytes()?;
     let now = Instant::now();
-    let before = prev.replace((down, up, now))?;
-    let secs = now.duration_since(before.2).as_secs_f64();
-    // A card that went away takes its count with it: that read is 0, not a huge number.
-    let rate = |new: u64, old: u64| (new.saturating_sub(old) as f64 / secs).round() as u64;
-    (secs > 0.0).then(|| (rate(down, before.0), rate(up, before.1)))
+    let speed = prev.as_ref().and_then(|(before, at)| network_rate(before, &counters, now.duration_since(*at)));
+    *prev = Some((counters, now));
+    speed
+}
+
+fn network_rate(before: &NetworkCounters, after: &NetworkCounters, elapsed: Duration) -> Option<(u64, u64)> {
+    if elapsed.is_zero() {
+        return None;
+    }
+    let (mut received, mut sent) = (0u64, 0u64);
+    for (id, &(down, up)) in after {
+        if let Some(&(old_down, old_up)) = before.get(id) {
+            received = received.saturating_add(down.saturating_sub(old_down));
+            sent = sent.saturating_add(up.saturating_sub(old_up));
+        }
+    }
+    let per_second = |bytes: u64| (bytes as f64 / elapsed.as_secs_f64()).round() as u64;
+    Some((per_second(received), per_second(sent)))
 }
 
 /// "0B/s", "950K/s", "1.2M/s", "112M/s", "1.2G/s": the unit alone, with "/s" after it.
@@ -697,10 +715,27 @@ mod tests {
         assert_eq!(speed_text(5_368_709_120), "5.0G/s");
         let mut prev = None;
         assert!(network_speed(&mut prev).is_none() && prev.is_some());
-        prev = Some((u64::MAX, u64::MAX, Instant::now() - Duration::from_secs(1)));
-        assert_eq!(network_speed(&mut prev), Some((0, 0)));
         assert!(network_sensor(1024, 0).status.is_system());
         assert_eq!(network_sensor(1024, 512).net, Some((1024, 512)));
+    }
+
+    #[test]
+    fn network_rate_tracks_traffic_when_an_adapter_joins_or_leaves() {
+        let first = NetworkCounters::from([(1, (100, 40))]);
+        let joined = NetworkCounters::from([(1, (140, 50)), (2, (8000, 6000))]);
+        let both = NetworkCounters::from([(1, (180, 60)), (2, (8100, 6050))]);
+        let left = NetworkCounters::from([(1, (220, 70))]);
+        let interval = Duration::from_secs(2);
+        assert_eq!(network_rate(&first, &joined, interval), Some((20, 5)));
+        assert_eq!(network_rate(&joined, &both, interval), Some((70, 30)));
+        assert_eq!(network_rate(&both, &left, interval), Some((20, 5)));
+    }
+
+    #[test]
+    fn network_counter_reset_preserves_traffic_on_other_adapters() {
+        let before = NetworkCounters::from([(1, (9000, 6000)), (2, (100, 200))]);
+        let after = NetworkCounters::from([(1, (0, 0)), (2, (120, 250))]);
+        assert_eq!(network_rate(&before, &after, Duration::from_secs(1)), Some((20, 50)));
     }
 
     #[test]

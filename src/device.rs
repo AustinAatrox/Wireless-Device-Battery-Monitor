@@ -349,12 +349,12 @@ impl DeviceStatus {
             n_("disconnected")
         } else if self.awaiting_report {
             AWAITING_REPORT_LABEL
+        } else if self.asleep {
+            n_("asleep, last known level")
         } else if self.shows_full() {
             n_("fully charged")
         } else if self.charging || self.is_charging_estimated() {
             n_("charging")
-        } else if self.asleep {
-            n_("asleep, last known level")
         } else {
             n_("on battery")
         };
@@ -1123,6 +1123,14 @@ mod missing_tests {
     fn one_missed_answer_keeps_the_value_briefly() {
         assert_eq!(missing_device(RX, true, 0, 60, 150), Missing::Keep);
         assert_eq!(missing_device(RX, true, 0, 151, 150), Missing::Remove);
+    }
+
+    #[test]
+    fn sleeping_device_menu_labels_cached_charging_and_full_readings() {
+        for (percent, charging, full) in [(65, true, false), (100, false, true)] {
+            let status = DeviceStatus { percent, asleep: true, charging, full, ..Default::default() };
+            assert_eq!(status.charge_text(), format!("{percent}%, {}", crate::i18n::tr("asleep, last known level")));
+        }
     }
 
     #[test]
