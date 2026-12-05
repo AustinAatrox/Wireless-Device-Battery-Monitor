@@ -132,8 +132,8 @@ const NORDIC: [(u16, u16, &str); 19] = [
     // A 13-byte FF00:0002 with the same report; no cable id known (the original C++ BatteryHub 1.1.3,
     // from a report; not tried on hardware).
     (0x1214, 0x0000, "Rapoo mouse"),
-    // Two 19-byte FF00:0002 frames captured live from a VT3 Pro V2's 14A5 receiver (84 % on
-    // battery, then 85 % while charging); bytes 13..14 name 46A5.
+    // Three 19-byte FF00:0002 frames captured live from a VT3 Pro V2's 14A5 receiver (84 % on
+    // battery, 85 % and 100 % while charging); bytes 13..14 name 46A5.
     (0x14A5, 0x46A5, "Rapoo VT3 Pro V2"),
 ];
 
@@ -453,6 +453,14 @@ mod tests {
         // cable id unchanged.
         let charging = [0x07u8, 0x40, 0x00, 0x08, 0x07, 0x08, 0x07, 0x02, 0x55, 0x00, 0x03, 0x01, 0x00, 0xA5, 0x46, 0x10, 0x02, 0x02, 0xA3];
         assert_eq!(decode_nordic(&charging), Some((85, true)));
+    }
+
+    #[test]
+    fn receiver_14a5_full_charge_frame() {
+        // Still on cable once the charge had finished filling: byte 8 = 100, byte 7 still 2, so
+        // the receiver keeps reporting "charging" at 100 % rather than a separate full state.
+        let full = [0x07u8, 0x40, 0x00, 0x08, 0x07, 0x08, 0x07, 0x02, 0x64, 0x00, 0x03, 0x01, 0x00, 0xA5, 0x46, 0x10, 0x02, 0x02, 0xA3];
+        assert_eq!(decode_nordic(&full), Some((100, true)));
     }
 
     #[test]
